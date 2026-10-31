@@ -1,0 +1,511 @@
+# AgentBridge
+
+**The data connectivity and knowledge layer for AI agents.**
+
+> Status: pre-alpha. The foundations are built and tested. Real CRM
+> connectors (HubSpot first), a database and the MCP server come next; see the
+> [roadmap](#roadmap).
+
+**Contents**
+
+1. [What is AgentBridge?](#what-is-agentbridge)
+2. [How it works: the big picture](#how-it-works-the-big-picture)
+3. [Step by step: what happens during a sync](#step-by-step-what-happens-during-a-sync)
+4. [Step by step: what happens when an agent asks a question](#step-by-step-what-happens-when-an-agent-asks-a-question)
+5. [What every file does](#what-every-file-does)
+6. [Glossary](#glossary)
+7. [For developers](#for-developers)
+8. [Roadmap](#roadmap)
+
+---
+
+## What is AgentBridge?
+
+Companies keep their customer information in business systems such as
+HubSpot, Salesforce or Zoho CRM. AI agents, programs that answer questions or
+do tasks with AI, could be far more useful if they could read that
+information. There are three problems:
+
+1. **Every system speaks its own language.** Salesforce calls a company's name
+   `AccountName`, HubSpot calls it `name`. Dates, IDs and categories differ too.
+2. **Getting the data out is hard work.** Each system has its own login method,
+   its own rules for downloading data in pages, and its own limits on how
+   fast you may ask.
+3. **Not every agent should see everything.** A sales agent for India
+   shouldn't read the US team's deals.
+
+AgentBridge sits in the middle and solves all three:
+
+- It **connects** to each business system and copies the records out.
+- It **translates** every record into one standard format, the
+  **Agent Data Model**, so a company looks the same whichever system it came from.
+- It **keeps the copy up to date**. After the first full copy, it only fetches
+  what has changed.
+- It **answers agents' questions** with only the records they need, and only
+  the ones they're allowed to see.
+
+**An analogy:** think of AgentBridge as a multilingual librarian. Books arrive
+from many publishers in many languages (the CRMs). The librarian translates
+each one into a common language, files it on the shelves, keeps it current
+when new editions arrive, and when a reader (an AI agent) asks a question,
+hands over only the relevant pages that reader is allowed to read.
+
+---
+
+## How it works: the big picture
+
+```mermaid
+flowchart TB
+    subgraph S1["1 · Business systems"]
+        HS["HubSpot"]:::planned
+        SF["Salesforce"]:::planned
+        ZO["Zoho CRM"]:::planned
+        MEM["Sample data in code<br/>(MemoryConnector)"]
+    end
+
+    subgraph S2["2 · Connectors  ·  connectors/"]
+        CONN["One connector per system<br/>logs in and downloads records"]
+    end
+
+    subgraph S3["3 · Translation  ·  normalization/"]
+        MAP["Mapper<br/>translates each record"]
+        ADM["Agent Data Model<br/>one standard format for all systems"]
+    end
+
+    subgraph S4["4 · Sync  ·  ingestion/"]
+        SYNC["Synchronizer<br/>first a full copy, then only changes"]
+    end
+
+    subgraph S5["5 · Storage  ·  storage/"]
+        MEMSTORE["In-memory store"]
+        PG["PostgreSQL database"]:::planned
+        VEC["Vector database<br/>(meaning-based search)"]:::planned
+    end
+
+    subgraph S6["6 · Access  ·  core/ and security/"]
+        PERM["Permission check<br/>each agent sees only what it may"]
+        BRIDGE["AgentBridge<br/>search · get_records · get"]
+    end
+
+    subgraph S7["7 · AI agents"]
+        PY["Agents written in Python"]
+        MCP["MCP server<br/>for any agent app"]:::planned
+    end
+
+    HS & SF & ZO & MEM --> CONN
+    CONN --> MAP --> ADM --> SYNC
+    SYNC --> MEMSTORE & PG & VEC
+    MEMSTORE & PG & VEC --> PERM
+    PERM --> BRIDGE
+    BRIDGE --> PY
+    BRIDGE -.-> MCP
+
+    classDef planned stroke-dasharray: 6 4
+```
+
+<sub>Solid boxes are built and tested. Dashed boxes are planned (see the [roadmap](#roadmap)).</sub>
+
+The diagram reads top to bottom:
+
+| Layer | What it does, in plain words | Folder |
+| --- | --- | --- |
+| 1. Business systems | Where the company's data lives today. | outside AgentBridge |
+| 2. Connectors | Log in to a system and download its records, page by page. | `connectors/` |
+| 3. Translation | Turn each system's records into the one standard format. | `normalization/` |
+| 4. Sync | Run the whole copying process and remember where it stopped, so next time only changes are fetched. | `ingestion/` |
+| 5. Storage | Keep the translated records so agents can search them quickly. | `storage/` |
+| 6. Access | The front desk agents talk to, plus the lock that hides records an agent may not see. | `core/`, `security/` |
+| 7. AI agents | The programs asking questions. | outside AgentBridge |
+
+Each layer only talks to the layers next to it, so any one piece can be
+swapped without touching the rest. You could add Zoho without changing
+storage, or move storage to PostgreSQL without changing any connector.
+
+---
+
+## Step by step: what happens during a sync
+
+A **sync** is AgentBridge copying the latest data from a business system. Here's
+what happens, and which file does each step. The example uses a Salesforce
+company. The Salesforce connector is planned; the built-in sample connector
+follows exactly the same steps today.
+
+**Step 1. You tell AgentBridge which systems to connect to.**
+`bridge.register(connector)` adds a connector to the list.
+*File: `core/bridge.py`*
+
+**Step 2. You start the sync.**
+`await bridge.sync()` starts a sync for every connector at the same time, so a
+slow system doesn't hold up the others.
+*File: `core/bridge.py`*
+
+**Step 3. The connector logs in.**
+If the password or token is wrong, this connector stops with a clear
+`AuthenticationError`, and the other connectors carry on.
+*Files: `ingestion/synchronizer.py`, `connectors/base.py`*
+
+**Step 4. AgentBridge checks its bookmark.**
+For each kind of record (companies, contacts, deals...), it looks up when it
+last synced. On the first sync there's no bookmark, so it fetches everything.
+After that, it only asks for records changed since the bookmark.
+*Files: `ingestion/synchronizer.py`, `storage/memory.py`*
+
+**Step 5. The connector downloads the records.**
+Each comes back in the system's own format, for example:
+
+```json
+{ "AccountId": "SF1001", "AccountName": "ABC Technologies", "Industry": "Technology" }
+```
+
+*File: the connector, e.g. `connectors/memory.py`*
+
+**Step 6. The mapper translates each record into the standard format.**
+
+```json
+{
+  "id": "salesforce:company:SF1001",
+  "source": "salesforce",
+  "entity_type": "company",
+  "data": { "name": "ABC Technologies", "industry": "Technology" },
+  "raw_data": { "AccountId": "SF1001", "AccountName": "ABC Technologies", "Industry": "Technology" }
+}
+```
+
+Nothing is thrown away. Fields with no standard equivalent go into
+`custom_fields`, and the original record is kept in `raw_data`.
+*Files: `normalization/mapper.py`, `normalization/models.py`*
+
+**Step 7. Bad or deleted records are handled.**
+If a record can't be translated (say, "employee count" says `"lots"`), it's
+skipped and noted in the report instead of stopping the whole sync. If the
+system says a record was deleted, AgentBridge deletes its copy too.
+*File: `ingestion/synchronizer.py`*
+
+**Step 8. Records are saved in batches.**
+Records are saved 500 at a time, which is faster than one by one.
+*Files: `ingestion/synchronizer.py`, `storage/memory.py`*
+
+**Step 9. The bookmark moves forward.**
+Only once a kind of record has synced completely is the bookmark updated. If
+the sync is interrupted halfway, the next one starts from the same point, so
+nothing is missed.
+*File: `ingestion/synchronizer.py`*
+
+**Step 10. You get a report.**
+It says how many records each connector saved, deleted and skipped, and why.
+If a connector failed, you get a `SyncError` after all the others have
+finished.
+*Files: `ingestion/synchronizer.py`, `core/exceptions.py`*
+
+---
+
+## Step by step: what happens when an agent asks a question
+
+**Step 1. The agent asks.**
+For example: `await bridge.search("customers interested in enterprise plans", principal=sales_agent_india)`.
+The `principal` says who is asking. Structured questions use
+`bridge.get_records("company", filters={"industry": "Technology"})` instead.
+*File: `core/bridge.py`*
+
+**Step 2. The question is packaged up.**
+AgentBridge bundles the question, any filters, who's asking and how many
+results are wanted into one query.
+*Files: `core/bridge.py`, `storage/base.py`*
+
+**Step 3. The store narrows things down.**
+It keeps only records that belong to this organisation (the *tenant*), match
+the requested kind of record (e.g. only deals), and match every filter
+(e.g. industry = Technology).
+*File: `storage/memory.py`*
+
+**Step 4. The permission check removes what the agent may not see.**
+A record tagged `sales-us` is invisible to an agent that only has the tag
+`sales-india`. Untagged records are visible to everyone in the organisation.
+*File: `security/permissions.py`*
+
+**Step 5. Results are ranked.**
+For a text question, records containing more of the question's words come
+first. Small words such as "in" or "the" are ignored. This simple keyword
+search is a placeholder; meaning-based search comes in a later phase.
+*File: `storage/memory.py`*
+
+**Step 6. The agent gets standard records back.**
+Only the top results, never the whole database, and always in the standard
+format, so the agent doesn't need to know which system they came from.
+
+---
+
+## What every file does
+
+Every folder also has an `__init__.py` file. It marks the folder as a Python
+package and lists the things that folder offers to the outside, like a
+shop's front window.
+
+### Project files
+
+| File | What it does, in plain words |
+| --- | --- |
+| `README.md` | This guide. |
+| `pyproject.toml` | The project's ID card: its name and version, the Python version it needs, the one library it depends on (Pydantic), and settings for the testing and code-checking tools. |
+| `.gitignore` | Files git must never upload, such as passwords in `.env` files and temporary files. |
+
+### `src/agentbridge/` (the package itself)
+
+| File | What it does, in plain words |
+| --- | --- |
+| `__init__.py` | The front door. Lists what developers can use straight away: `AgentBridge`, `Record`, `Principal` and the error types. |
+| `py.typed` | An empty marker that tells code editors this package describes its data types, so they can catch mistakes as you type. |
+
+### `core/`: the control panel
+
+| File | What it does, in plain words | Main pieces |
+| --- | --- | --- |
+| `bridge.py` | The one object developers use. You register connectors with it, start syncs, ask questions and close it when done. It hands the actual work to the other folders. | `AgentBridge` with `register`, `sync`, `search`, `get_records`, `get`, `close` |
+| `exceptions.py` | The list of named problems, so when something goes wrong the error says what kind of problem it is. For example, `AuthenticationError` means the system rejected the login and `RateLimitError` means the system says "slow down". | `AgentBridgeError` and its sub-types |
+
+### `connectors/`: the plugs into each business system
+
+| File | What it does, in plain words | Main pieces |
+| --- | --- | --- |
+| `base.py` | The job description every connector must meet: log in, download all records or only changed ones, fetch a single record, and tidy up at the end. A HubSpot or Salesforce connector fills in these steps for its own system. | `BaseConnector` |
+| `memory.py` | A practice connector that reads records from lists written in code instead of a real system. Used for tests, demos and small internal datasets. | `MemoryConnector` |
+| `registry.py` | The phone book of connectors. You can look a connector up by name (e.g. `"hubspot"`), and separately installed add-on packages can add their own connectors to it automatically. | `register_connector`, `get_connector_class`, `available_connectors` |
+
+### `normalization/`: the translator
+
+| File | What it does, in plain words | Main pieces |
+| --- | --- | --- |
+| `models.py` | The standard forms. There's one form per kind of record (company, contact, deal, activity) and one envelope that every record goes in: where it came from, when it changed and who may see it. These forms *are* the Agent Data Model. | `Record`, `CompanyData`, `ContactData`, `DealData`, `ActivityData`, `SourceRecord`, `register_entity_type` |
+| `mapper.py` | The translator that fills in a standard form from a system's own record. Each connector has one. There's also a ready-made translator for data that already uses the standard field names. | `Mapper`, `PassthroughMapper`, `MappingContext` |
+
+### `ingestion/`: the courier that keeps data up to date
+
+| File | What it does, in plain words | Main pieces |
+| --- | --- | --- |
+| `synchronizer.py` | Runs the copy. It drives steps 3 to 10 of the sync walkthrough above: log in, check the bookmark, download, translate, skip bad records, save in batches, move the bookmark and write the report. | `Synchronizer`, `SyncReport`, `ConnectorSyncResult` |
+
+### `storage/`: the shelves
+
+| File | What it does, in plain words | Main pieces |
+| --- | --- | --- |
+| `base.py` | The rules any storage must follow: save records, delete records, find one record, search, and remember sync bookmarks. A PostgreSQL version will follow the same rules. | `BaseStore`, `RecordQuery` |
+| `memory.py` | Storage that keeps everything in the computer's memory, with simple keyword search. Fast and needs no setup, but everything is lost when the program stops. It's the default until the database version exists. | `InMemoryStore` |
+
+### `security/`: the lock
+
+| File | What it does, in plain words | Main pieces |
+| --- | --- | --- |
+| `permissions.py` | Decides who may see what. Records can carry tags (e.g. `sales-us`), and so can agents. An agent sees untagged records plus records sharing at least one of its tags. | `Principal`, `can_read` |
+
+### `tests/`: automatic checks that everything works
+
+Running `pytest` runs all 36 checks in under a second. Any change that breaks
+something is caught immediately.
+
+| File | What it checks |
+| --- | --- |
+| `sample_data.py` | Not a test: fake CRM data used by the tests (3 companies, 1 contact, 1 deal). |
+| `conftest.py` | Not a test: shared setup that gives each test a ready-to-use AgentBridge loaded with the sample data. |
+| `connectors/test_registry.py` | Connectors can be found by name, duplicates are refused, incomplete connectors are rejected, and the sample connector downloads correctly. |
+| `normalization/test_models.py` | Standard forms accept valid data, reject wrong data, survive saving and loading unchanged, and new kinds of records can be added. |
+| `normalization/test_mapper.py` | A Salesforce-style record is translated correctly, including links to other records and access tags, and translation errors are reported clearly. |
+| `ingestion/test_sync.py` | First sync copies everything, later syncs fetch only changes, deletions are applied, bad records are skipped, one broken connector doesn't stop the others, and two organisations sharing storage never see each other's data. |
+| `retrieval/test_queries.py` | Filters, keyword search and ranking work, agents only see records they're allowed to, and links between records lead to the right record. |
+
+---
+
+## Glossary
+
+| Term | Meaning |
+| --- | --- |
+| **AI agent** | A program that uses AI to answer questions or carry out tasks. |
+| **Connector** | The piece that logs in to one business system and downloads its data. |
+| **Record** | One item of data: one company, one contact, one deal. |
+| **Entity type** | The kind of record: `company`, `contact`, `deal`, `activity`, or a custom one such as `ticket`. |
+| **Agent Data Model (ADM)** | The single standard format every record is translated into. |
+| **Mapper** | The translator from a system's own format into the ADM. |
+| **Raw data** | The original record exactly as the system sent it, kept alongside the translation. |
+| **Custom fields** | Fields a company added to its own CRM that have no standard equivalent. Kept, not discarded. |
+| **Sync** | Copying data from a system into AgentBridge. A *full* sync copies everything; an *incremental* sync copies only what changed. |
+| **Cursor (bookmark)** | The note of when the last sync's newest change happened, so the next sync knows where to start. |
+| **Store** | Where translated records are kept. |
+| **Tenant** | One organisation using AgentBridge. Different tenants' data never mixes, even in shared storage. |
+| **Principal** | Who is asking: an agent, or the person it acts for. |
+| **Access tags** | Labels on records and principals that decide who can see what. |
+| **MCP** | Model Context Protocol, a standard way for AI apps to discover and use tools. AgentBridge will offer an MCP server so non-Python agents can use it too. |
+
+---
+
+## For developers
+
+### Quick start
+
+```python
+import asyncio
+
+from agentbridge import AgentBridge
+from agentbridge.connectors import MemoryConnector
+
+
+async def main() -> None:
+    async with AgentBridge() as bridge:
+        bridge.register(
+            MemoryConnector(
+                {
+                    "company": [
+                        {"id": "c1", "name": "ABC Technologies", "industry": "Technology"},
+                    ],
+                    "contact": [
+                        {
+                            "id": "p1",
+                            "first_name": "Asha",
+                            "notes": "Interested in the enterprise subscription",
+                            "relationships": [
+                                {"kind": "works_at", "entity_type": "company", "id": "c1"}
+                            ],
+                        },
+                    ],
+                }
+            )
+        )
+
+        await bridge.sync()
+
+        tech = await bridge.get_records("company", filters={"industry": "Technology"})
+        leads = await bridge.search("customers interested in enterprise subscriptions")
+        print(tech[0].data.name, leads[0].data.first_name)
+
+
+asyncio.run(main())
+```
+
+`MemoryConnector` serves records from Python dicts. Real connectors (HubSpot
+first) implement the same interface.
+
+### The Agent Data Model
+
+Every record has the same envelope, whichever system it came from:
+
+```json
+{
+  "id": "hubspot:company:1001",
+  "source": "hubspot",
+  "connection": "hubspot",
+  "source_id": "1001",
+  "entity_type": "company",
+  "data": {"name": "ABC Technologies", "industry": "Technology", "custom_fields": {}},
+  "relationships": [{"kind": "parent_of", "target_id": "hubspot:company:1002"}],
+  "metadata": {"tenant_id": "default", "source_updated_at": "...", "synced_at": "...", "access_tags": []},
+  "raw_data": {}
+}
+```
+
+`data` is typed per entity type (`CompanyData`, `ContactData`, `DealData`,
+`ActivityData`). Source fields with no common equivalent are kept in
+`custom_fields`, and the untouched source payload in `raw_data`. New entity
+types (tickets, invoices, employees, ...) can be added with
+`@register_entity_type("ticket")`. Unregistered types still work, using
+`GenericData`.
+
+`id` is built from the *connection* name, not the system name, so the same
+system can be connected twice (e.g. two HubSpot portals) by passing
+`name="hubspot-eu"` to the connector.
+
+### Writing a connector
+
+A connector fetches; its mapper translates. Keeping the two apart means field
+mapping can be customised (`MyConnector(mapper=MyMapper())`) without touching
+API code. Fetching is a single `fetch(entity_type)` method rather than one per
+entity, so non-CRM sources (ERP, HR, ticketing) fit the same interface.
+
+```python
+from agentbridge.connectors import BaseConnector, register_connector
+from agentbridge.normalization import CompanyData, Mapper, SourceRecord
+
+
+class AcmeMapper(Mapper):
+    def map_company(self, record: SourceRecord) -> CompanyData:
+        return CompanyData(name=record.payload["AccountName"])
+
+
+@register_connector
+class AcmeConnector(BaseConnector):
+    source = "acme"
+    entity_types = ("company",)
+
+    def default_mapper(self) -> Mapper:
+        return AcmeMapper()
+
+    async def authenticate(self) -> None: ...
+
+    async def fetch(self, entity_type, *, since=None):
+        # Page through the API, yielding SourceRecord(entity_type=..., source_id=..., payload=...)
+        ...
+
+    async def fetch_one(self, entity_type, source_id): ...
+```
+
+A connector in a separate package registers itself through an entry point, so
+AgentBridge itself needs no changes:
+
+```toml
+[project.entry-points."agentbridge.connectors"]
+acme = "agentbridge_acme:AcmeConnector"
+```
+
+### Access control
+
+Records can carry `access_tags`, and principals carry `tags`. An untagged
+record is visible to everyone in the tenant; a tagged record only to principals
+sharing one of its tags:
+
+```python
+agent = Principal(id="sales-agent-india", tags=frozenset({"territory:india"}))
+await bridge.search("open enterprise deals", principal=agent)
+```
+
+Calls without a principal are treated as trusted code and see everything.
+Anything that exposes data to agents must pass a principal. The rule is simple
+enough for a database backend to apply inside its own query (e.g. a SQL
+array-overlap condition) instead of filtering afterwards.
+
+### Design principles
+
+- **Modular.** Connectors, mapping, storage and retrieval are separate and can
+  be used on their own.
+- **No forced infrastructure.** No Celery, Redis or vector database is required.
+  The core depends only on Pydantic.
+- **Structured and semantic queries.** Exact filters for structured questions,
+  text search for fuzzy ones.
+- **LLM-agnostic.** AgentBridge provides data. It doesn't call models or
+  decide how agents reason.
+- **Retrieve, don't dump.** Agents fetch the records they need, never the whole
+  dataset.
+
+### Development
+
+```bash
+python -m venv .venv
+.venv/Scripts/activate      # Windows; on macOS/Linux: source .venv/bin/activate
+pip install -e ".[dev]"
+pytest
+ruff check .
+mypy src
+```
+
+---
+
+## Roadmap
+
+| Phase | Deliverable | Status |
+| --- | --- | --- |
+| 1 | Core framework and connector interfaces | Done |
+| 2 | HubSpot connector | Next |
+| 3 | Agent Data Model | Done |
+| 4 | Initial and incremental synchronization | Basic version done; retries, rate limits and webhooks to come |
+| 5 | PostgreSQL storage | |
+| 6 | Retrieval engine | Keyword search placeholder in `InMemoryStore` |
+| 7 | MCP server | |
+| 8 | Salesforce connector | |
+| 9 | Vector search | |
+| 10 | Zoho and other connectors | |
