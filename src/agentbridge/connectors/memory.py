@@ -6,17 +6,20 @@ from collections.abc import AsyncIterator, Iterable, Mapping
 from datetime import datetime
 from typing import Any
 
+from pydantic import TypeAdapter
+
 from agentbridge.connectors.base import BaseConnector
 from agentbridge.connectors.registry import register_connector
 from agentbridge.normalization.mapper import Mapper, PassthroughMapper
-from agentbridge.normalization.models import SourceRecord
+
+_TIMESTAMP: TypeAdapter[datetime | None] = TypeAdapter(datetime | None)
 
 
 @register_connector
 class MemoryConnector(BaseConnector):
     """Serves records from Python dicts: for tests, demos and small internal datasets.
 
-    Payloads use ADM field names (see ``PassthroughMapper``) plus ``id``
+    Records use ADM field names (see ``PassthroughMapper``) plus ``id``
     (required), and optionally ``created_at``, ``updated_at`` (timezone-aware) and
     ``deleted``::
 
@@ -53,25 +56,14 @@ class MemoryConnector(BaseConnector):
 
     async def fetch(
         self, entity_type: str, *, since: datetime | None = None
-    ) -> AsyncIterator[SourceRecord]:
+    ) -> AsyncIterator[dict[str, Any]]:
         for payload in list(self._records.get(entity_type, {}).values()):
-            record = self._to_source_record(entity_type, payload)
-            if since is None or record.updated_at is None or record.updated_at > since:
-                yield record
+            updated_at = _TIMESTAMP.validate_python(payload.get("updated_at"))
+            if since is None or updated_at is None or updated_at > since:
+                yield payload
 
-    async def fetch_one(self, entity_type: str, source_id: str) -> SourceRecord | None:
+    async def fetch_one(self, entity_type: str, source_id: str) -> dict[str, Any] | None:
         payload = self._records.get(entity_type, {}).get(source_id)
         if payload is None or payload.get("deleted"):
             return None
-        return self._to_source_record(entity_type, payload)
-
-    @staticmethod
-    def _to_source_record(entity_type: str, payload: dict[str, Any]) -> SourceRecord:
-        return SourceRecord(
-            entity_type=entity_type,
-            source_id=str(payload["id"]),
-            payload=payload,
-            created_at=payload.get("created_at"),
-            updated_at=payload.get("updated_at"),
-            deleted=bool(payload.get("deleted", False)),
-        )
+        return payload

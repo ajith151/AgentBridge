@@ -1,4 +1,4 @@
-from agentbridge.normalization.mapper import Mapper, MappingContext, PassthroughMapper
+from agentbridge.normalization.mapper import Mapper, PassthroughMapper
 from agentbridge.normalization.models import (
     ActivityData,
     ActivityKind,
@@ -12,10 +12,12 @@ from agentbridge.normalization.models import (
     Record,
     RecordMetadata,
     Relationship,
+    SourceLink,
     SourceRecord,
     get_entity_model,
     register_entity_type,
 )
+from agentbridge.normalization.transformer import MappingContext, to_record
 
 __all__ = [
     "ActivityData",
@@ -33,7 +35,9 @@ __all__ = [
     "Record",
     "RecordMetadata",
     "Relationship",
+    "SourceLink",
     "SourceRecord",
     "get_entity_model",
     "register_entity_type",
+    "to_record",
 ]

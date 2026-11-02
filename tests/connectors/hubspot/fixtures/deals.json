@@ -1,0 +1,21 @@
+[
+  {
+    "id": "3001",
+    "properties": {
+      "dealname": "ABC enterprise plan",
+      "amount": "120000",
+      "deal_currency_code": "USD",
+      "dealstage": "contractsent",
+      "pipeline": "default",
+      "closedate": "2026-12-01T00:00:00.000Z",
+      "hs_is_closed": "false",
+      "hs_is_closed_won": "false",
+      "createdate": "2026-05-01T08:00:00.000Z",
+      "hs_lastmodifieddate": "2026-10-03T10:00:00.000Z",
+      "hs_object_id": "3001"
+    },
+    "createdAt": "2026-05-01T08:00:00.000Z",
+    "updatedAt": "2026-10-03T10:00:00.000Z",
+    "archived": false
+  }
+]

@@ -1,0 +1,36 @@
+[
+  {
+    "id": "1001",
+    "properties": {
+      "name": "ABC Technologies",
+      "domain": "abc.example",
+      "industry": "COMPUTER_SOFTWARE",
+      "numberofemployees": "250",
+      "annualrevenue": "12000000",
+      "city": "Bengaluru",
+      "country": "India",
+      "createdate": "2026-01-15T09:30:00.000Z",
+      "hs_lastmodifieddate": "2026-10-01T10:00:00.000Z",
+      "hs_object_id": "1001",
+      "tier__c": "Gold"
+    },
+    "createdAt": "2026-01-15T09:30:00.000Z",
+    "updatedAt": "2026-10-01T10:00:00.000Z",
+    "archived": false,
+    "url": "https://app.hubspot.com/contacts/123/record/0-2/1001"
+  },
+  {
+    "id": "1002",
+    "properties": {
+      "name": "Northwind Foods",
+      "domain": "northwind.example",
+      "industry": "FOOD_BEVERAGES",
+      "createdate": "2026-02-20T12:00:00.000Z",
+      "hs_lastmodifieddate": "2026-10-05T10:00:00.000Z",
+      "hs_object_id": "1002"
+    },
+    "createdAt": "2026-02-20T12:00:00.000Z",
+    "updatedAt": "2026-10-05T10:00:00.000Z",
+    "archived": false
+  }
+]

@@ -2,9 +2,9 @@
 
 **The data connectivity and knowledge layer for AI agents.**
 
-> Status: pre-alpha. The foundations are built and tested, and the HubSpot
-> connector is under way: its HTTP client is done, with data extraction next. A
-> database and the MCP server follow; see the [roadmap](#roadmap).
+> Status: pre-alpha. The foundations and the HubSpot connector are built, but the
+> connector has only been tested against a stand-in for HubSpot, not a real account.
+> A database and the MCP server come next; see the [roadmap](#roadmap).
 
 **Contents**
 
@@ -57,19 +57,22 @@ hands over only the relevant pages that reader is allowed to read.
 ```mermaid
 flowchart TB
     subgraph S1["1 · Business systems"]
-        HS["HubSpot"]:::planned
+        HS["HubSpot API"]
         SF["Salesforce"]:::planned
         ZO["Zoho CRM"]:::planned
         MEM["Sample data in code<br/>(MemoryConnector)"]
     end
 
     subgraph S2["2 · Connectors  ·  connectors/"]
-        CONN["One connector per system<br/>logs in and downloads records"]
+        CLIENT["Client<br/>logs in, sends requests,<br/>handles retries and limits"]
+        RES["Resource layer<br/>knows where each kind of data lives"]
+        RAW["Raw CRM data<br/>still in the system's own format"]
     end
 
     subgraph S3["3 · Translation  ·  normalization/"]
-        MAP["Mapper<br/>translates each record"]
-        ADM["Agent Data Model<br/>one standard format for all systems"]
+        MAP["Mapper, one per system<br/>translates its field names"]
+        SR["SourceRecord<br/>common terms, not yet checked"]
+        ADM["Agent Data Model<br/>checked, one standard format"]
     end
 
     subgraph S4["4 · Sync  ·  ingestion/"]
@@ -92,8 +95,10 @@ flowchart TB
         MCP["MCP server<br/>for any agent app"]:::planned
     end
 
-    HS & SF & ZO & MEM --> CONN
-    CONN --> MAP --> ADM --> SYNC
+    HS & SF & ZO --> CLIENT
+    CLIENT --> RES --> RAW
+    MEM --> RAW
+    RAW --> MAP --> SR --> ADM --> SYNC
     SYNC --> MEMSTORE & PG & VEC
     MEMSTORE & PG & VEC --> PERM
     PERM --> BRIDGE
@@ -110,8 +115,8 @@ The diagram reads top to bottom:
 | Layer | What it does, in plain words | Folder |
 | --- | --- | --- |
 | 1. Business systems | Where the company's data lives today. | outside AgentBridge |
-| 2. Connectors | Log in to a system and download its records, page by page. | `connectors/` |
-| 3. Translation | Turn each system's records into the one standard format. | `normalization/` |
+| 2. Connectors | Log in to a system and download its records, page by page, exactly as the system sends them. | `connectors/` |
+| 3. Translation | A mapper written for each system translates its field names. Shared code then checks the result and builds the one standard format, so that part never needs rewriting for a new system. | each connector's `mapper.py`, `normalization/` |
 | 4. Sync | Run the whole copying process and remember where it stopped, so next time only changes are fetched. | `ingestion/` |
 | 5. Storage | Keep the translated records so agents can search them quickly. | `storage/` |
 | 6. Access | The front desk agents talk to, plus the lock that hides records an agent may not see. | `core/`, `security/` |
@@ -157,9 +162,15 @@ Each comes back in the system's own format, for example:
 { "AccountId": "SF1001", "AccountName": "ABC Technologies", "Industry": "Technology" }
 ```
 
-*File: the connector, e.g. `connectors/memory.py`*
+*File: the connector, e.g. `connectors/hubspot/resources.py`*
 
-**Step 6. The mapper translates each record into the standard format.**
+**Step 6. The system's mapper translates the field names.**
+`AccountName` becomes `name`, and so on. The result is a `SourceRecord`: in
+common terms, but not checked yet.
+*File: the connector's mapper, e.g. `connectors/hubspot/mapper.py`*
+
+**Step 7. Shared code checks it and builds the standard record.**
+This step is the same for every system.
 
 ```json
 {
@@ -173,25 +184,26 @@ Each comes back in the system's own format, for example:
 
 Nothing is thrown away. Fields with no standard equivalent go into
 `custom_fields`, and the original record is kept in `raw_data`.
-*Files: `normalization/mapper.py`, `normalization/models.py`*
+*Files: `normalization/transformer.py`, `normalization/models.py`*
 
-**Step 7. Bad or deleted records are handled.**
+**Step 8. Bad or deleted records are handled.**
 If a record can't be translated (say, "employee count" says `"lots"`), it's
 skipped and noted in the report instead of stopping the whole sync. If the
 system says a record was deleted, AgentBridge deletes its copy too.
 *File: `ingestion/synchronizer.py`*
 
-**Step 8. Records are saved in batches.**
+**Step 9. Records are saved in batches.**
 Records are saved 500 at a time, which is faster than one by one.
 *Files: `ingestion/synchronizer.py`, `storage/memory.py`*
 
-**Step 9. The bookmark moves forward.**
+**Step 10. The bookmark moves forward.**
 Only once a kind of record has synced completely is the bookmark updated. If
 the sync is interrupted halfway, the next one starts from the same point, so
-nothing is missed.
+nothing is missed. The bookmark is never set later than the moment the sync
+started, because a record copied early in a long sync may have changed since.
 *File: `ingestion/synchronizer.py`*
 
-**Step 10. You get a report.**
+**Step 11. You get a report.**
 It says how many records each connector saved, deleted and skipped, and why.
 If a connector failed, you get a `SyncError` after all the others have
 finished.
@@ -271,16 +283,29 @@ shop's front window.
 | `memory.py` | A practice connector that reads records from lists written in code instead of a real system. Used for tests, demos and small internal datasets. | `MemoryConnector` |
 | `registry.py` | The phone book of connectors. You can look a connector up by name (e.g. `"hubspot"`), and separately installed add-on packages can add their own connectors to it automatically. | `register_connector`, `get_connector_class`, `available_connectors` |
 
-### `connectors/hubspot/`: the plug into HubSpot (in progress)
+### `connectors/hubspot/`: the plug into HubSpot
 
-So far this folder holds the part that talks to HubSpot's servers. Downloading
-companies, contacts and deals comes next. It needs one extra library (HTTPX), so
-people who don't use HubSpot don't have to install it.
+Data passes through these files in order: `client.py` talks to HubSpot,
+`resources.py` works out what to ask for, and `mapper.py` translates the answer.
+`connector.py` ties them together. HubSpot support needs one extra library (HTTPX),
+so people who don't use HubSpot don't have to install it.
 
 | File | What it does, in plain words | Main pieces |
 | --- | --- | --- |
 | `auth.py` | Shows HubSpot who is asking, by attaching the access key to each request. It's kept separate so other login methods can be added later, and it keeps the key out of printouts. | `AccessTokenAuth`, `HubSpotAuth` |
 | `client.py` | The messenger. It sends a request to HubSpot and copes with what can go wrong. See below. | `HubSpotClient`, `HubSpotConfig` |
+| `resources.py` | The resource layer. It knows where HubSpot keeps each kind of data, and downloads companies, contacts, deals and activities (calls, emails, meetings, notes and tasks) page by page, along with how they link to each other and which were deleted. Everything comes back raw, in HubSpot's own format. | `HubSpotResources` |
+| `mapper.py` | HubSpot's translator: `firstname` becomes `first_name`, `dealname` becomes `name`, and so on. Fields only your account has are kept as custom fields, and HubSpot's closed flags decide whether a deal is open, won or lost. | `HubSpotMapper` |
+| `connector.py` | What a developer actually uses. It connects the pieces above to the rest of AgentBridge. | `HubSpotConnector` |
+
+How the resource layer gets each kind of data:
+
+| What it needs | How it gets it |
+| --- | --- |
+| Everything | HubSpot's list, one page of 100 at a time. |
+| Only what changed since last time | HubSpot's search, oldest change first. It looks back 5 extra minutes, because HubSpot's search can lag slightly behind. Search stops at 10,000 results, so longer runs continue with a new search from where the last one ended. |
+| Links between records (this contact works at that company) | A separate request for each page, because search results don't include them. |
+| Deleted records | HubSpot's list of archived records, because search never shows them. A record only counts as deleted if it says so itself. |
 
 How the messenger handles each situation:
 
@@ -297,14 +322,15 @@ How the messenger handles each situation:
 
 | File | What it does, in plain words | Main pieces |
 | --- | --- | --- |
-| `models.py` | The standard forms. There's one form per kind of record (company, contact, deal, activity) and one envelope that every record goes in: where it came from, when it changed and who may see it. These forms *are* the Agent Data Model. | `Record`, `CompanyData`, `ContactData`, `DealData`, `ActivityData`, `SourceRecord`, `register_entity_type` |
-| `mapper.py` | The translator that fills in a standard form from a system's own record. Each connector has one. There's also a ready-made translator for data that already uses the standard field names. | `Mapper`, `PassthroughMapper`, `MappingContext` |
+| `models.py` | The standard forms. There's one form per kind of record (company, contact, deal, activity) and one envelope that every record goes in: where it came from, when it changed and who may see it. These forms *are* the Agent Data Model. It also defines `SourceRecord`, the halfway stage between a system's own format and the standard forms. | `Record`, `CompanyData`, `ContactData`, `DealData`, `ActivityData`, `SourceRecord`, `register_entity_type` |
+| `mapper.py` | The starting point for each system's translator, which turns its raw records into `SourceRecord`s. There's also a ready-made translator for data that already uses the standard field names. | `Mapper`, `PassthroughMapper` |
+| `transformer.py` | The last step, shared by every system. It checks a `SourceRecord` against the standard form and builds the finished record. Anything without a standard field is kept as a custom field. | `to_record`, `MappingContext` |
 
 ### `ingestion/`: the courier that keeps data up to date
 
 | File | What it does, in plain words | Main pieces |
 | --- | --- | --- |
-| `synchronizer.py` | Runs the copy. It drives steps 3 to 10 of the sync walkthrough above: log in, check the bookmark, download, translate, skip bad records, save in batches, move the bookmark and write the report. | `Synchronizer`, `SyncReport`, `ConnectorSyncResult` |
+| `synchronizer.py` | Runs the copy. It drives steps 3 to 11 of the sync walkthrough above: log in, check the bookmark, download, translate, skip bad records, save in batches, move the bookmark and write the report. | `Synchronizer`, `SyncReport`, `ConnectorSyncResult` |
 
 ### `storage/`: the shelves
 
@@ -331,9 +357,11 @@ immediately.
 | `conftest.py` | Not a test: shared setup that gives each test a ready-to-use AgentBridge loaded with the sample data. |
 | `connectors/test_registry.py` | Connectors can be found by name, duplicates are refused, incomplete connectors are rejected, and the sample connector downloads correctly. |
 | `connectors/hubspot/test_client.py` | The HubSpot messenger builds the right addresses, sends the access key, keeps it out of error messages, retries only when it should, obeys rate limits, and that AgentBridge still works without the HubSpot extra installed. A stand-in replaces HubSpot's servers. |
-| `connectors/hubspot/fixtures/` | Not tests: sample HubSpot error responses, written by hand from HubSpot's documentation. |
+| `connectors/hubspot/test_connector.py` | Downloads work across many pages, changes and deletions are found, the 10,000 result limit is handled, links are kept, and a full sync followed by an update works through AgentBridge. A stand-in replaces HubSpot and refuses what HubSpot's documentation says it would refuse. |
+| `connectors/hubspot/test_mapper.py` | HubSpot's companies, contacts, deals and all five activity types become the right standard records, deals are correctly open, won or lost, custom fields are kept, and archived records are marked as deleted. |
+| `connectors/hubspot/fixtures/` | Not tests: sample HubSpot records and error responses, written by hand from HubSpot's documentation. |
 | `normalization/test_models.py` | Standard forms accept valid data, reject wrong data, survive saving and loading unchanged, and new kinds of records can be added. |
-| `normalization/test_mapper.py` | A Salesforce-style record is translated correctly, including links to other records and access tags, and translation errors are reported clearly. |
+| `normalization/test_mapper.py` | A Salesforce-style record goes through the whole translation correctly, including links to other records and access tags, and translation errors are reported clearly. |
 | `ingestion/test_sync.py` | First sync copies everything, later syncs fetch only changes, deletions are applied, bad records are skipped, one broken connector doesn't stop the others, and two organisations sharing storage never see each other's data. |
 | `retrieval/test_queries.py` | Filters, keyword search and ranking work, agents only see records they're allowed to, and links between records lead to the right record. |
 
@@ -404,8 +432,20 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-`MemoryConnector` serves records from Python dicts. Real connectors (HubSpot
-first) implement the same interface.
+`MemoryConnector` serves records from Python dicts. To use HubSpot instead, install
+the `hubspot` extra and register its connector. It hasn't been run against a live
+account yet:
+
+```python
+from agentbridge.connectors.hubspot import HubSpotConnector
+
+bridge.register(
+    HubSpotConnector(
+        access_token="YOUR_PRIVATE_APP_TOKEN",
+        extra_properties={"contacts": ["favourite_colour"]},  # optional, your custom properties
+    )
+)
+```
 
 ### The Agent Data Model
 
@@ -438,19 +478,32 @@ system can be connected twice (e.g. two HubSpot portals) by passing
 
 ### Writing a connector
 
+Data flows in one direction, and a new system only has to supply the first two
+stages:
+
+```text
+API -> connector.fetch() -> raw dict -> Mapper.map() -> SourceRecord -> to_record() -> Record
+```
+
 A connector fetches; its mapper translates. Keeping the two apart means field
 mapping can be customised (`MyConnector(mapper=MyMapper())`) without touching
 API code. Fetching is a single `fetch(entity_type)` method rather than one per
-entity, so non-CRM sources (ERP, HR, ticketing) fit the same interface.
+entity, so non-CRM sources (ERP, HR, ticketing) fit the same interface. A record
+that can't be mapped is skipped and reported, without stopping the sync.
 
 ```python
 from agentbridge.connectors import BaseConnector, register_connector
-from agentbridge.normalization import CompanyData, Mapper, SourceRecord
+from agentbridge.normalization import Mapper, SourceRecord
 
 
 class AcmeMapper(Mapper):
-    def map_company(self, record: SourceRecord) -> CompanyData:
-        return CompanyData(name=record.payload["AccountName"])
+    def map_company(self, raw: dict) -> SourceRecord:
+        return SourceRecord(
+            entity_type="company",
+            source_id=raw["AccountId"],
+            fields={"name": raw["AccountName"]},
+            payload=raw,
+        )
 
 
 @register_connector
@@ -464,8 +517,8 @@ class AcmeConnector(BaseConnector):
     async def authenticate(self) -> None: ...
 
     async def fetch(self, entity_type, *, since=None):
-        # Page through the API, yielding SourceRecord(entity_type=..., source_id=..., payload=...)
-        ...
+        # Page through the API, yielding each record as a raw dict
+        yield {"AccountId": "1", "AccountName": "ABC Technologies"}
 
     async def fetch_one(self, entity_type, source_id): ...
 ```
@@ -525,7 +578,7 @@ mypy src
 | Phase | Deliverable | Status |
 | --- | --- | --- |
 | 1 | Core framework and connector interfaces | Done |
-| 2 | HubSpot connector | In progress: HTTP client done, data extraction and mapping next |
+| 2 | HubSpot connector | Built and tested offline; not yet run against a live account |
 | 3 | Agent Data Model | Done |
 | 4 | Initial and incremental synchronization | Basic version done; retries, rate limits and webhooks to come |
 | 5 | PostgreSQL storage | |

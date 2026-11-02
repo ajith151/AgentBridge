@@ -140,12 +140,34 @@ class ActivityData(EntityData):
     occurred_at: datetime | None = None
 
 
+class SourceLink(BaseModel):
+    """A link from a source record to another record from the same connection."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: str
+    """What the link means, e.g. "works_at" or "associated_with"."""
+    entity_type: str
+    source_id: str
+
+
 class SourceRecord(BaseModel):
-    """A record exactly as a connector fetched it, before mapping to the ADM."""
+    """A record after its source's mapper, in common terms but not yet validated.
+
+    Mappers produce these from raw source data, so nothing here is specific to one
+    system except ``payload``. ``to_record`` then builds and validates the ADM record,
+    with the same code for every source.
+    """
 
     entity_type: str
     source_id: str
-    payload: dict[str, Any]
+    fields: dict[str, Any] = Field(default_factory=dict)
+    """Values by ADM field name. Keys the entity's schema lacks become custom fields, as
+    do the contents of a ``custom_fields`` key."""
+    links: list[SourceLink] = Field(default_factory=list)
+    access_tags: frozenset[str] = frozenset()
+    payload: dict[str, Any] = Field(default_factory=dict)
+    """The raw data this was mapped from, kept as ``Record.raw_data``."""
     created_at: datetime | None = None
     updated_at: datetime | None = None
     deleted: bool = False

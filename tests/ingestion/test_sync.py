@@ -1,11 +1,12 @@
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
 from agentbridge import AgentBridge, AuthenticationError, ConfigurationError, SyncError
 from agentbridge.connectors import BaseConnector, MemoryConnector
-from agentbridge.normalization import Mapper, SourceRecord
+from agentbridge.normalization import Mapper
 from tests.sample_data import T1, T2, crm_records
 
 
@@ -21,11 +22,11 @@ class BrokenConnector(BaseConnector):
 
     async def fetch(
         self, entity_type: str, *, since: datetime | None = None
-    ) -> AsyncIterator[SourceRecord]:
+    ) -> AsyncIterator[dict[str, Any]]:
         return
         yield
 
-    async def fetch_one(self, entity_type: str, source_id: str) -> SourceRecord | None:
+    async def fetch_one(self, entity_type: str, source_id: str) -> dict[str, Any] | None:
         return None
 
 
@@ -50,6 +51,31 @@ async def test_incremental_sync_only_fetches_changes(
 
     report = await bridge.sync()
     assert report.results[0].upserted == 0
+
+
+async def test_changes_made_while_a_sync_is_running_are_not_missed() -> None:
+    # "a" is read early on and then changes; "z" changes later still, before it is read.
+    # If the cursor jumped to z's time, the next sync would never look for a's change.
+    now = datetime.now(UTC)
+    connector = MemoryConnector(
+        {
+            "company": [
+                {"id": "a", "name": "Old name", "updated_at": now - timedelta(hours=1)},
+                {"id": "z", "name": "Z", "updated_at": now + timedelta(hours=1)},
+            ]
+        }
+    )
+    bridge = AgentBridge()
+    bridge.register(connector)
+    await bridge.sync()
+
+    connector.put(
+        "company", {"id": "a", "name": "New name", "updated_at": now + timedelta(minutes=30)}
+    )
+    await bridge.sync()
+
+    record = await bridge.get("memory:company:a")
+    assert record is not None and record.data.name == "New name"
 
 
 async def test_full_sync_refetches_everything(bridge: AgentBridge) -> None:

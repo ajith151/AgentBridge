@@ -6,19 +6,18 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from datetime import datetime
 from types import TracebackType
-from typing import ClassVar, Self
+from typing import Any, ClassVar, Self
 
 from agentbridge.normalization.mapper import Mapper
-from agentbridge.normalization.models import SourceRecord
 
 
 class BaseConnector(ABC):
     """Base class for connectors to external systems.
 
     A connector authenticates with one system and pages through its records,
-    returning them unchanged as ``SourceRecord``s. Its ``mapper`` then turns
-    them into ADM ``Record``s, so fetching and normalization can be tested and
-    customised separately.
+    returning them as raw dicts. Its ``mapper`` then translates them into
+    ``SourceRecord``s, so fetching and translation can be tested and customised
+    separately.
 
     Fetching is generic over entity types rather than one method per type
     (``fetch_contacts``, ``fetch_deals``, ...), so non-CRM sources such as ERP
@@ -59,11 +58,11 @@ class BaseConnector(ABC):
     @abstractmethod
     def fetch(
         self, entity_type: str, *, since: datetime | None = None
-    ) -> AsyncIterator[SourceRecord]:
-        """Yield every record of ``entity_type``, or only those changed after ``since``.
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield raw records of ``entity_type``: all of them, or those changed after ``since``.
 
-        Implement as an async generator that handles pagination internally. Yield
-        deleted records with ``deleted=True`` when the source reports deletions.
+        Implement as an async generator that handles pagination internally. Include
+        deleted records when the source reports deletions, for the mapper to mark.
         Yielding a record more than once is harmless, so when the source's
         timestamps are coarse or its change feed lags, overlap the ``since``
         window (e.g. query from ``since`` minus a few minutes) rather than risk
@@ -71,8 +70,8 @@ class BaseConnector(ABC):
         """
 
     @abstractmethod
-    async def fetch_one(self, entity_type: str, source_id: str) -> SourceRecord | None:
-        """Fetch one record by source id, e.g. after a webhook. ``None`` if it no longer exists."""
+    async def fetch_one(self, entity_type: str, source_id: str) -> dict[str, Any] | None:
+        """Fetch one raw record by source id, e.g. after a webhook. ``None`` if it's gone."""
 
     async def close(self) -> None:
         """Release network clients and other resources."""

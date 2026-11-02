@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 
 from agentbridge import MappingError
@@ -8,45 +10,46 @@ from agentbridge.normalization import (
     MappingContext,
     PassthroughMapper,
     Relationship,
+    SourceLink,
     SourceRecord,
+    to_record,
 )
 
 CTX = MappingContext(source="salesforce", connection="sf-prod", tenant_id="acme")
 
 
 class SalesforceLikeMapper(Mapper):
-    def map_company(self, record: SourceRecord) -> CompanyData:
-        p = record.payload
-        return CompanyData(
-            name=p["AccountName"],
-            industry=p.get("Industry"),
-            custom_fields={"Tier__c": p.get("Tier__c")},
+    def map_company(self, raw: dict[str, Any]) -> SourceRecord:
+        return SourceRecord(
+            entity_type="company",
+            source_id=raw["AccountId"],
+            fields={
+                "name": raw["AccountName"],
+                "industry": raw.get("Industry"),
+                "custom_fields": {"Tier__c": raw.get("Tier__c")},
+            },
+            links=[
+                SourceLink(kind="subsidiary_of", entity_type="company", source_id=raw["ParentId"])
+            ],
+            access_tags=frozenset({f"territory:{raw['Territory']}"}),
+            payload=raw,
         )
 
-    def relationships(self, record: SourceRecord, ctx: MappingContext) -> list[Relationship]:
-        parent = record.payload.get("ParentId")
-        return (
-            [Relationship(kind="subsidiary_of", target_id=ctx.record_id("company", parent))]
-            if parent
-            else []
-        )
 
-    def access_tags(self, record: SourceRecord) -> frozenset[str]:
-        return frozenset({f"territory:{record.payload['Territory']}"})
+RAW = {
+    "AccountId": "SF1001",
+    "AccountName": "ABC Technologies",
+    "Industry": "Technology",
+    "Tier__c": "Gold",
+    "ParentId": "SF0001",
+    "Territory": "south",
+}
 
 
-def test_custom_mapper_builds_a_full_record() -> None:
-    payload = {
-        "AccountId": "SF1001",
-        "AccountName": "ABC Technologies",
-        "Industry": "Technology",
-        "Tier__c": "Gold",
-        "ParentId": "SF0001",
-        "Territory": "south",
-    }
-    source = SourceRecord(entity_type="company", source_id="SF1001", payload=payload)
+def test_raw_data_flows_through_the_mapper_to_a_full_record() -> None:
+    source = SalesforceLikeMapper().map("company", RAW)
 
-    record = SalesforceLikeMapper().to_record(source, CTX)
+    record = to_record(source, CTX)
 
     assert record.id == "sf-prod:company:SF1001"
     assert record.source == "salesforce"
@@ -58,41 +61,59 @@ def test_custom_mapper_builds_a_full_record() -> None:
     ]
     assert record.metadata.tenant_id == "acme"
     assert record.metadata.access_tags == {"territory:south"}
-    assert record.raw_data == payload
+    assert record.raw_data == RAW
 
 
 def test_missing_map_method_raises_mapping_error() -> None:
-    source = SourceRecord(entity_type="deal", source_id="1", payload={})
-
     with pytest.raises(MappingError, match="no map_deal method"):
-        SalesforceLikeMapper().to_record(source, CTX)
+        SalesforceLikeMapper().map("deal", {})
 
 
 def test_mapper_errors_are_wrapped_in_mapping_error() -> None:
-    source = SourceRecord(entity_type="company", source_id="1", payload={"Territory": "x"})
-
-    with pytest.raises(MappingError, match="cannot map company '1'"):
-        SalesforceLikeMapper().to_record(source, CTX)
+    with pytest.raises(MappingError, match="cannot map company 'x'"):
+        SalesforceLikeMapper().map("company", {"id": "x", "Territory": "south"})
 
 
-def test_passthrough_mapper_keeps_unknown_keys_as_custom_fields() -> None:
+def test_transformer_puts_unknown_fields_into_custom_fields() -> None:
     source = SourceRecord(
         entity_type="contact",
-        source_id="p1",
-        payload={
-            "id": "p1",
-            "first_name": "Asha",
-            "favourite_colour": "teal",
-            "custom_fields": {"score": 7},
-            "access_tags": ["vip"],
-            "relationships": [{"kind": "works_at", "entity_type": "company", "id": "c1"}],
-        },
+        source_id="1",
+        fields={"first_name": "Asha", "colour": "teal", "custom_fields": {"score": 7}},
     )
 
-    record = PassthroughMapper().to_record(source, CTX)
+    assert to_record(source, CTX).data == ContactData(
+        first_name="Asha", custom_fields={"colour": "teal", "score": 7}
+    )
 
+
+def test_transformer_reports_values_that_do_not_fit_the_schema() -> None:
+    source = SourceRecord(entity_type="company", source_id="bad", fields={"employee_count": "lots"})
+
+    with pytest.raises(MappingError, match="cannot map company 'bad'"):
+        to_record(source, CTX)
+
+
+def test_passthrough_mapper_reads_envelope_keys_and_keeps_the_rest_as_fields() -> None:
+    raw = {
+        "id": "p1",
+        "first_name": "Asha",
+        "favourite_colour": "teal",
+        "custom_fields": {"score": 7},
+        "access_tags": ["vip"],
+        "relationships": [{"kind": "works_at", "entity_type": "company", "id": "c1"}],
+    }
+
+    record = to_record(PassthroughMapper().map("contact", raw), CTX)
+
+    assert record.source_id == "p1"
     assert record.data == ContactData(
         first_name="Asha", custom_fields={"score": 7, "favourite_colour": "teal"}
     )
     assert record.metadata.access_tags == {"vip"}
     assert record.relationships == [Relationship(kind="works_at", target_id="sf-prod:company:c1")]
+    assert record.raw_data == raw
+
+
+def test_passthrough_mapper_needs_an_id() -> None:
+    with pytest.raises(MappingError, match="cannot map company"):
+        PassthroughMapper().map("company", {"name": "No id"})

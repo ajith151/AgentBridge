@@ -16,6 +16,13 @@ def test_builtin_memory_connector_is_registered() -> None:
     assert "memory" in available_connectors()
 
 
+def test_hubspot_connector_is_found_by_name() -> None:
+    from agentbridge.connectors.hubspot import HubSpotConnector
+
+    assert get_connector_class("hubspot") is HubSpotConnector
+    assert "hubspot" in available_connectors()
+
+
 def test_unknown_connector_raises() -> None:
     with pytest.raises(ConnectorNotFoundError, match="no connector named 'nope'"):
         get_connector_class("nope")
@@ -44,9 +51,9 @@ def test_name_defaults_to_source() -> None:
 
 async def test_memory_connector_fetches_by_id_and_since(connector: MemoryConnector) -> None:
     found = await connector.fetch_one("company", "c1")
-    assert found is not None and found.payload["name"] == "ABC Technologies"
+    assert found is not None and found["name"] == "ABC Technologies"
     assert await connector.fetch_one("company", "missing") is None
 
     connector.put("company", {"id": "c1", "name": "ABC Tech", "updated_at": T1})
-    changed = [r.source_id async for r in connector.fetch("company", since=T0)]
+    changed = [raw["id"] async for raw in connector.fetch("company", since=T0)]
     assert changed == ["c1"]

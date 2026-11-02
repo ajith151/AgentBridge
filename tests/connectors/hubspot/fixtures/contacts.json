@@ -1,0 +1,32 @@
+[
+  {
+    "id": "2001",
+    "properties": {
+      "firstname": "Asha",
+      "lastname": "Rao",
+      "email": "asha@abc.example",
+      "jobtitle": "CTO",
+      "lifecyclestage": "customer",
+      "createdate": "2026-03-01T08:00:00.000Z",
+      "lastmodifieddate": "2026-10-02T10:00:00.000Z",
+      "hs_object_id": "2001"
+    },
+    "createdAt": "2026-03-01T08:00:00.000Z",
+    "updatedAt": "2026-10-02T10:00:00.000Z",
+    "archived": false
+  },
+  {
+    "id": "2002",
+    "properties": {
+      "firstname": "Ben",
+      "lastname": "Lee",
+      "email": "ben@northwind.example",
+      "createdate": "2026-03-02T08:00:00.000Z",
+      "lastmodifieddate": "2026-10-06T10:00:00.000Z",
+      "hs_object_id": "2002"
+    },
+    "createdAt": "2026-03-02T08:00:00.000Z",
+    "updatedAt": "2026-10-06T10:00:00.000Z",
+    "archived": false
+  }
+]

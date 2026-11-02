@@ -1,121 +1,70 @@
-"""Conversion of a connector's SourceRecords into ADM Records."""
+"""Translation of one source's raw data into source-neutral SourceRecords."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any
 
 from agentbridge.core.exceptions import MappingError
-from agentbridge.normalization.models import (
-    EntityData,
-    Record,
-    RecordMetadata,
-    Relationship,
-    SourceRecord,
-    get_entity_model,
-)
-
-
-@dataclass(frozen=True)
-class MappingContext:
-    """Where the records being mapped came from."""
-
-    source: str
-    connection: str
-    tenant_id: str
-
-    def record_id(self, entity_type: str, source_id: str) -> str:
-        """The ``Record.id`` for a record from this connection, for building relationships."""
-        return Record.make_id(self.connection, entity_type, source_id)
+from agentbridge.normalization.models import SourceLink, SourceRecord
 
 
 class Mapper:
-    """Converts SourceRecords from one kind of source into ADM Records.
+    """Translates raw records from one kind of source into SourceRecords.
 
     Subclasses add a ``map_<entity_type>`` method per supported entity type, e.g.
-    ``map_company(record) -> CompanyData``. Override ``relationships`` to link
-    records together and ``access_tags`` to restrict who can read them.
+    ``map_company(raw) -> SourceRecord``. This is the only place that needs to know
+    a source's field names; everything after it is shared by all sources.
     """
 
-    def to_record(self, record: SourceRecord, ctx: MappingContext) -> Record:
+    def map(self, entity_type: str, raw: dict[str, Any]) -> SourceRecord:
         try:
-            return Record(
-                id=ctx.record_id(record.entity_type, record.source_id),
-                source=ctx.source,
-                connection=ctx.connection,
-                source_id=record.source_id,
-                entity_type=record.entity_type,
-                data=self.build_data(record),
-                relationships=self.relationships(record, ctx),
-                metadata=RecordMetadata(
-                    tenant_id=ctx.tenant_id,
-                    source_created_at=record.created_at,
-                    source_updated_at=record.updated_at,
-                    access_tags=self.access_tags(record),
-                ),
-                raw_data=record.payload,
-            )
-        # pydantic's ValidationError is a ValueError.
-        except (ValueError, TypeError, KeyError) as exc:
-            raise MappingError(
-                f"cannot map {record.entity_type} {record.source_id!r}: {exc}"
-            ) from exc
+            return self.convert(entity_type, raw)
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            # pydantic's ValidationError is a ValueError.
+            raise MappingError(f"cannot map {entity_type} {raw.get('id')!r}: {exc}") from exc
 
-    def build_data(self, record: SourceRecord) -> EntityData:
-        method = getattr(self, f"map_{record.entity_type}", None)
+    def convert(self, entity_type: str, raw: dict[str, Any]) -> SourceRecord:
+        method = getattr(self, f"map_{entity_type}", None)
         if method is None:
             raise MappingError(
-                f"{type(self).__name__} has no map_{record.entity_type} method "
-                f"for entity type {record.entity_type!r}"
+                f"{type(self).__name__} has no map_{entity_type} method "
+                f"for entity type {entity_type!r}"
             )
-        data: EntityData = method(record)
-        return data
-
-    def relationships(self, record: SourceRecord, ctx: MappingContext) -> list[Relationship]:
-        return []
-
-    def access_tags(self, record: SourceRecord) -> frozenset[str]:
-        return frozenset()
+        record: SourceRecord = method(raw)
+        return record
 
 
-# Payload keys PassthroughMapper treats as record envelope rather than entity data.
+# Raw keys PassthroughMapper reads as record envelope rather than entity data.
 _ENVELOPE_KEYS = frozenset(
-    {"id", "created_at", "updated_at", "deleted", "relationships", "access_tags", "custom_fields"}
+    {"id", "created_at", "updated_at", "deleted", "relationships", "access_tags"}
 )
 
 
 class PassthroughMapper(Mapper):
-    """Maps payloads that already use ADM field names.
+    """Maps raw records that already use ADM field names.
 
-    Keys that match the entity schema's fields fill those fields; any other key
-    goes into ``custom_fields``. These keys are read as envelope instead:
+    ``id`` is required. These keys are read as envelope, and all others as fields:
 
+    - ``created_at``, ``updated_at``, ``deleted``
     - ``relationships``: list of ``{"kind", "entity_type", "id"}`` dicts pointing at
       records from the same connection.
     - ``access_tags``: list of tags restricting who can read the record.
-    - ``custom_fields``: merged into the record's custom fields.
     """
 
-    def build_data(self, record: SourceRecord) -> EntityData:
-        model = get_entity_model(record.entity_type)
-        fields: dict[str, Any] = {}
-        custom: dict[str, Any] = dict(record.payload.get("custom_fields") or {})
-        for key, value in record.payload.items():
-            if key in _ENVELOPE_KEYS:
-                continue
-            if key in model.model_fields:
-                fields[key] = value
-            else:
-                custom[key] = value
-        return model(**fields, custom_fields=custom)
-
-    def relationships(self, record: SourceRecord, ctx: MappingContext) -> list[Relationship]:
-        return [
-            Relationship(
-                kind=link["kind"], target_id=ctx.record_id(link["entity_type"], link["id"])
-            )
-            for link in record.payload.get("relationships") or []
-        ]
-
-    def access_tags(self, record: SourceRecord) -> frozenset[str]:
-        return frozenset(record.payload.get("access_tags") or ())
+    def convert(self, entity_type: str, raw: dict[str, Any]) -> SourceRecord:
+        return SourceRecord(
+            entity_type=entity_type,
+            source_id=str(raw["id"]),
+            fields={key: value for key, value in raw.items() if key not in _ENVELOPE_KEYS},
+            links=[
+                SourceLink(
+                    kind=link["kind"], entity_type=link["entity_type"], source_id=str(link["id"])
+                )
+                for link in raw.get("relationships") or []
+            ],
+            access_tags=frozenset(raw.get("access_tags") or ()),
+            payload=raw,
+            created_at=raw.get("created_at"),
+            updated_at=raw.get("updated_at"),
+            deleted=bool(raw.get("deleted", False)),
+        )
