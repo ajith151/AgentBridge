@@ -1,0 +1,6 @@
+{
+  "status": "error",
+  "message": "Authentication credentials not found.",
+  "correlationId": "11111111-aaaa-4bbb-8ccc-000000000401",
+  "category": "INVALID_AUTHENTICATION"
+}

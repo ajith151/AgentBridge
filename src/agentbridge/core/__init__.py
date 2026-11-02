@@ -5,8 +5,11 @@ from agentbridge.core.exceptions import (
     ConfigurationError,
     ConnectorError,
     ConnectorNotFoundError,
+    ConnectorTimeoutError,
     MappingError,
+    PermissionDeniedError,
     RateLimitError,
+    ResourceNotFoundError,
     SyncError,
 )
 
@@ -17,7 +20,10 @@ __all__ = [
     "ConfigurationError",
     "ConnectorError",
     "ConnectorNotFoundError",
+    "ConnectorTimeoutError",
     "MappingError",
+    "PermissionDeniedError",
     "RateLimitError",
+    "ResourceNotFoundError",
     "SyncError",
 ]

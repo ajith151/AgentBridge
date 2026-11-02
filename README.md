@@ -2,9 +2,9 @@
 
 **The data connectivity and knowledge layer for AI agents.**
 
-> Status: pre-alpha. The foundations are built and tested. Real CRM
-> connectors (HubSpot first), a database and the MCP server come next; see the
-> [roadmap](#roadmap).
+> Status: pre-alpha. The foundations are built and tested, and the HubSpot
+> connector is under way: its HTTP client is done, with data extraction next. A
+> database and the MCP server follow; see the [roadmap](#roadmap).
 
 **Contents**
 
@@ -246,7 +246,7 @@ shop's front window.
 | File | What it does, in plain words |
 | --- | --- |
 | `README.md` | This guide. |
-| `pyproject.toml` | The project's ID card: its name and version, the Python version it needs, the one library it depends on (Pydantic), and settings for the testing and code-checking tools. |
+| `pyproject.toml` | The project's ID card: its name and version, the Python version it needs, the one library it always depends on (Pydantic), optional extras such as the HTTP library HubSpot needs, and settings for the testing and code-checking tools. |
 | `.gitignore` | Files git must never upload, such as passwords in `.env` files and temporary files. |
 
 ### `src/agentbridge/` (the package itself)
@@ -270,6 +270,28 @@ shop's front window.
 | `base.py` | The job description every connector must meet: log in, download all records or only changed ones, fetch a single record, and tidy up at the end. A HubSpot or Salesforce connector fills in these steps for its own system. | `BaseConnector` |
 | `memory.py` | A practice connector that reads records from lists written in code instead of a real system. Used for tests, demos and small internal datasets. | `MemoryConnector` |
 | `registry.py` | The phone book of connectors. You can look a connector up by name (e.g. `"hubspot"`), and separately installed add-on packages can add their own connectors to it automatically. | `register_connector`, `get_connector_class`, `available_connectors` |
+
+### `connectors/hubspot/`: the plug into HubSpot (in progress)
+
+So far this folder holds the part that talks to HubSpot's servers. Downloading
+companies, contacts and deals comes next. It needs one extra library (HTTPX), so
+people who don't use HubSpot don't have to install it.
+
+| File | What it does, in plain words | Main pieces |
+| --- | --- | --- |
+| `auth.py` | Shows HubSpot who is asking, by attaching the access key to each request. It's kept separate so other login methods can be added later, and it keeps the key out of printouts. | `AccessTokenAuth`, `HubSpotAuth` |
+| `client.py` | The messenger. It sends a request to HubSpot and copes with what can go wrong. See below. | `HubSpotClient`, `HubSpotConfig` |
+
+How the messenger handles each situation:
+
+| Situation | What it does |
+| --- | --- |
+| HubSpot is briefly unavailable, or the connection times out | Waits, then tries again, up to 3 more times, waiting longer each time. |
+| "You're going too fast" (the short-term limit) | Waits as long as HubSpot asks, then tries again. If HubSpot doesn't say, it waits 10 seconds. |
+| "You've used today's allowance" (the daily limit) | Stops immediately. The allowance only resets at midnight, so waiting is pointless. |
+| HubSpot asks for a wait of over a minute | Stops and reports how long the wait would be, rather than freezing the sync. |
+| The access key is wrong, or lacks permission | Stops immediately with a clear error. Trying again can't fix this. |
+| A request that changes data fails with an unknown outcome | Doesn't repeat it, in case that does the same thing twice. |
 
 ### `normalization/`: the translator
 
@@ -299,14 +321,17 @@ shop's front window.
 
 ### `tests/`: automatic checks that everything works
 
-Running `pytest` runs all 36 checks in under a second. Any change that breaks
-something is caught immediately.
+Running `pytest` runs every check in a few seconds, with no internet connection
+or HubSpot account needed. Any change that breaks something is caught
+immediately.
 
 | File | What it checks |
 | --- | --- |
 | `sample_data.py` | Not a test: fake CRM data used by the tests (3 companies, 1 contact, 1 deal). |
 | `conftest.py` | Not a test: shared setup that gives each test a ready-to-use AgentBridge loaded with the sample data. |
 | `connectors/test_registry.py` | Connectors can be found by name, duplicates are refused, incomplete connectors are rejected, and the sample connector downloads correctly. |
+| `connectors/hubspot/test_client.py` | The HubSpot messenger builds the right addresses, sends the access key, keeps it out of error messages, retries only when it should, obeys rate limits, and that AgentBridge still works without the HubSpot extra installed. A stand-in replaces HubSpot's servers. |
+| `connectors/hubspot/fixtures/` | Not tests: sample HubSpot error responses, written by hand from HubSpot's documentation. |
 | `normalization/test_models.py` | Standard forms accept valid data, reject wrong data, survive saving and loading unchanged, and new kinds of records can be added. |
 | `normalization/test_mapper.py` | A Salesforce-style record is translated correctly, including links to other records and access tags, and translation errors are reported clearly. |
 | `ingestion/test_sync.py` | First sync copies everything, later syncs fetch only changes, deletions are applied, bad records are skipped, one broken connector doesn't stop the others, and two organisations sharing storage never see each other's data. |
@@ -500,7 +525,7 @@ mypy src
 | Phase | Deliverable | Status |
 | --- | --- | --- |
 | 1 | Core framework and connector interfaces | Done |
-| 2 | HubSpot connector | Next |
+| 2 | HubSpot connector | In progress: HTTP client done, data extraction and mapping next |
 | 3 | Agent Data Model | Done |
 | 4 | Initial and incremental synchronization | Basic version done; retries, rate limits and webhooks to come |
 | 5 | PostgreSQL storage | |

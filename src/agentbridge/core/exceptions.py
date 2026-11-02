@@ -23,18 +23,41 @@ class ConnectorNotFoundError(AgentBridgeError):
 class ConnectorError(AgentBridgeError):
     """A connector failed to talk to its source system."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        correlation_id: str | None = None,
+        retry_after: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        """HTTP status the source returned, if the failure was an HTTP response."""
+        self.correlation_id = correlation_id
+        """The source's id for this request, for quoting to its support team."""
+        self.retry_after = retry_after
+        """Seconds the source asked us to wait before trying again, if it said."""
+
 
 class AuthenticationError(ConnectorError):
     """The source system rejected the connector's credentials."""
 
 
+class PermissionDeniedError(ConnectorError):
+    """The credentials are valid but lack permission for this request."""
+
+
+class ResourceNotFoundError(ConnectorError):
+    """The requested record or endpoint does not exist in the source system."""
+
+
 class RateLimitError(ConnectorError):
     """The source system is throttling requests."""
 
-    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
-        super().__init__(message)
-        self.retry_after = retry_after
-        """Seconds the source asked us to wait, if it said."""
+
+class ConnectorTimeoutError(ConnectorError):
+    """The source system did not respond in time."""
 
 
 class MappingError(AgentBridgeError):

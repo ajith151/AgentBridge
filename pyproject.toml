@@ -20,7 +20,8 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6", "mypy>=1.11"]
+hubspot = ["httpx>=0.27,<1"]
+dev = ["httpx>=0.27,<1", "pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6", "mypy>=1.11"]
 
 # Connectors are discovered through this group, so third-party packages can
 # add their own. See agentbridge/connectors/registry.py.
