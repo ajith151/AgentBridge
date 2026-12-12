@@ -2,9 +2,10 @@
 
 **The data connectivity and knowledge layer for AI agents.**
 
-> Status: pre-alpha. The foundations and the HubSpot connector are built, but the
-> connector has only been tested against a stand-in for HubSpot, not a real account.
-> A database and the MCP server come next; see the [roadmap](#roadmap).
+> Status: pre-alpha. The foundations and the HubSpot, Salesforce and Zoho CRM
+> connectors are built, but each has only been tested against a stand-in for the
+> real system, not a live account. A database and the MCP server come next; see
+> the [roadmap](#roadmap).
 
 **Contents**
 
@@ -58,8 +59,8 @@ hands over only the relevant pages that reader is allowed to read.
 flowchart TB
     subgraph S1["1 · Business systems"]
         HS["HubSpot API"]
-        SF["Salesforce"]:::planned
-        ZO["Zoho CRM"]:::planned
+        SF["Salesforce API"]
+        ZO["Zoho CRM API"]
         MEM["Sample data in code<br/>(MemoryConnector)"]
     end
 
@@ -132,8 +133,8 @@ storage, or move storage to PostgreSQL without changing any connector.
 
 A **sync** is AgentBridge copying the latest data from a business system. Here's
 what happens, and which file does each step. The example uses a Salesforce
-company. The Salesforce connector is planned; the built-in sample connector
-follows exactly the same steps today.
+company. Every connector, including the built-in sample one, follows exactly
+the same steps.
 
 **Step 1. You tell AgentBridge which systems to connect to.**
 `bridge.register(connector)` adds a connector to the list.
@@ -162,12 +163,12 @@ Each comes back in the system's own format, for example:
 { "AccountId": "SF1001", "AccountName": "ABC Technologies", "Industry": "Technology" }
 ```
 
-*File: the connector, e.g. `connectors/hubspot/resources.py`*
+*File: the connector, e.g. `connectors/salesforce/resources.py`*
 
 **Step 6. The system's mapper translates the field names.**
 `AccountName` becomes `name`, and so on. The result is a `SourceRecord`: in
 common terms, but not checked yet.
-*File: the connector's mapper, e.g. `connectors/hubspot/mapper.py`*
+*File: the connector's mapper, e.g. `connectors/salesforce/mapper.py`*
 
 **Step 7. Shared code checks it and builds the standard record.**
 This step is the same for every system.
@@ -258,7 +259,7 @@ shop's front window.
 | File | What it does, in plain words |
 | --- | --- |
 | `README.md` | This guide. |
-| `pyproject.toml` | The project's ID card: its name and version, the Python version it needs, the one library it always depends on (Pydantic), optional extras such as the HTTP library HubSpot needs, and settings for the testing and code-checking tools. |
+| `pyproject.toml` | The project's ID card: its name and version, the Python version it needs, the one library it always depends on (Pydantic), optional extras such as the HTTP library the HubSpot, Salesforce and Zoho connectors need, and settings for the testing and code-checking tools. |
 | `.gitignore` | Files git must never upload, such as passwords in `.env` files and temporary files. |
 
 ### `src/agentbridge/` (the package itself)
@@ -282,6 +283,7 @@ shop's front window.
 | `base.py` | The job description every connector must meet: log in, download all records or only changed ones, fetch a single record, and tidy up at the end. A HubSpot or Salesforce connector fills in these steps for its own system. | `BaseConnector` |
 | `memory.py` | A practice connector that reads records from lists written in code instead of a real system. Used for tests, demos and small internal datasets. | `MemoryConnector` |
 | `registry.py` | The phone book of connectors. You can look a connector up by name (e.g. `"hubspot"`), and separately installed add-on packages can add their own connectors to it automatically. | `register_connector`, `get_connector_class`, `available_connectors` |
+| `http.py` | The shared messenger for connectors that talk to web APIs. It retries when a system is briefly unavailable, waits out "slow down" answers, renews expired login tokens, keeps secrets out of error messages, and turns failures into AgentBridge's named errors. Salesforce and Zoho are built on it, and a new web connector only describes how its system differs. | `HttpClient`, `HttpConfig`, `StaticTokenAuth`, `OAuthTokenAuth` |
 
 ### `connectors/hubspot/`: the plug into HubSpot
 
@@ -318,12 +320,55 @@ How the messenger handles each situation:
 | The access key is wrong, or lacks permission | Stops immediately with a clear error. Trying again can't fix this. |
 | A request that changes data fails with an unknown outcome | Doesn't repeat it, in case that does the same thing twice. |
 
+### `connectors/salesforce/`: the plug into Salesforce
+
+The same layout as HubSpot, with the messenger built on the shared `http.py`.
+Install it with `pip install agentbridge[salesforce]`.
+
+| File | What it does, in plain words | Main pieces |
+| --- | --- | --- |
+| `auth.py` | Logs in through a Salesforce connected app, with a refresh token or the client credentials flow, or uses an access token you already have. The login answer says which server the org lives on, and requests go there. | `refresh_token_auth`, `client_credentials_auth` |
+| `client.py` | The messenger. It adds Salesforce's own ways to the shared one: its error format, and its daily API allowance, which it reports differently from other "slow down" answers and which waiting can't fix. | `SalesforceClient`, `SalesforceConfig` |
+| `resources.py` | The resource layer. It asks for accounts, contacts, leads, opportunities, tasks and events with Salesforce's query language (SOQL), following Salesforce's pages until the last one. | `SalesforceResources` |
+| `mapper.py` | Salesforce's translator: `AccountName` becomes `name`, `Title` becomes `job_title`, and so on. Leads become contacts marked `lifecycle_stage="lead"`, and Salesforce's own closed and won flags decide whether a deal is open, won or lost. | `SalesforceMapper` |
+| `connector.py` | What a developer actually uses. | `SalesforceConnector` |
+
+How the resource layer gets each kind of data:
+
+| What it needs | How it gets it |
+| --- | --- |
+| Everything | Every record that isn't deleted. Leads that were converted are left out, because they live on as contacts. |
+| Only what changed since last time | Records whose last-change time (`SystemModstamp`) is after the bookmark, looking back 5 extra minutes in case a slow save landed late. |
+| Deleted records | They come with the changes: Salesforce's `queryAll` still returns deleted records, marked as deleted, while they're in the Recycle Bin (about 15 days). A lead that was converted is removed too. |
+| One record by id | The first three characters of a Salesforce id say what it is (`001` an account, `00Q` a lead), so it knows where to look. |
+
+### `connectors/zoho/`: the plug into Zoho CRM
+
+The same layout again. Install it with `pip install agentbridge[zoho]`.
+
+| File | What it does, in plain words | Main pieces |
+| --- | --- | --- |
+| `auth.py` | Logs in with a refresh token at the Zoho data centre the account lives in (US, EU, India, Australia, Japan, Canada, Saudi Arabia, UK or China), and gets a new access token before each one expires after an hour. | `refresh_token_auth`, `DATA_CENTERS` |
+| `client.py` | The messenger, with Zoho's own ways added: its error format, its own word for the access key, and its empty answers when nothing has changed. | `ZohoClient`, `ZohoConfig` |
+| `resources.py` | The resource layer. It downloads accounts, contacts, leads, deals, calls, meetings, tasks and notes page by page, along with which records were deleted. | `ZohoResources` |
+| `mapper.py` | Zoho's translator: `Account_Name` becomes `name`, and so on. Zoho has no won or lost flag, so a stage name like "Closed Won" decides; you can list your own stage names instead. | `ZohoMapper` |
+| `connector.py` | What a developer actually uses. | `ZohoCRMConnector` |
+
+How the resource layer gets each kind of data:
+
+| What it needs | How it gets it |
+| --- | --- |
+| Everything | Each module's list, 200 at a time. Zoho stops numbered pages at 2,000 records, so it follows the page tokens Zoho hands out instead. |
+| Only what changed since last time | The same list, telling Zoho the bookmark time. Zoho only sends what changed, or says nothing has. |
+| Deleted records | Zoho's list of deleted records for each module. Notes don't have one, so deleted notes stay until a full sync. |
+| Leads and activities | Several Zoho modules share one kind of record, so their ids carry the module's name, e.g. `leads:123` or `calls:456`, and never clash. |
+
 ### `normalization/`: the translator
 
 | File | What it does, in plain words | Main pieces |
 | --- | --- | --- |
 | `models.py` | The standard forms. There's one form per kind of record (company, contact, deal, activity) and one envelope that every record goes in: where it came from, when it changed and who may see it. These forms *are* the Agent Data Model. It also defines `SourceRecord`, the halfway stage between a system's own format and the standard forms. | `Record`, `CompanyData`, `ContactData`, `DealData`, `ActivityData`, `SourceRecord`, `register_entity_type` |
-| `mapper.py` | The starting point for each system's translator, which turns its raw records into `SourceRecord`s. There's also a ready-made translator for data that already uses the standard field names. | `Mapper`, `PassthroughMapper` |
+| `mapper.py` | The starting point for each system's translator, which turns its raw records into `SourceRecord`s. There's also a ready-made translator for data that already uses the standard field names, and a helper that turns a website address into a domain. | `Mapper`, `PassthroughMapper`, `domain_from_website` |
 | `transformer.py` | The last step, shared by every system. It checks a `SourceRecord` against the standard form and builds the finished record. Anything without a standard field is kept as a custom field. | `to_record`, `MappingContext` |
 
 ### `ingestion/`: the courier that keeps data up to date
@@ -348,7 +393,7 @@ How the messenger handles each situation:
 ### `tests/`: automatic checks that everything works
 
 Running `pytest` runs every check in a few seconds, with no internet connection
-or HubSpot account needed. Any change that breaks something is caught
+or CRM account needed. Any change that breaks something is caught
 immediately.
 
 | File | What it checks |
@@ -360,6 +405,9 @@ immediately.
 | `connectors/hubspot/test_connector.py` | Downloads work across many pages, changes and deletions are found, the 10,000 result limit is handled, links are kept, and a full sync followed by an update works through AgentBridge. A stand-in replaces HubSpot and refuses what HubSpot's documentation says it would refuse. |
 | `connectors/hubspot/test_mapper.py` | HubSpot's companies, contacts, deals and all five activity types become the right standard records, deals are correctly open, won or lost, custom fields are kept, and archived records are marked as deleted. |
 | `connectors/hubspot/fixtures/` | Not tests: sample HubSpot records and error responses, written by hand from HubSpot's documentation. |
+| `connectors/test_http.py` | The shared messenger retries only when it should, obeys rate limits, gets and renews login tokens (including Zoho's habit of reporting a failed login as a success), keeps secrets out of messages, and refuses unencrypted addresses. |
+| `connectors/salesforce/test_salesforce.py` | Against a stand-in Salesforce that answers queries page by page: every object is read, changes and deletions are found, converted leads are removed, records are translated correctly, expired logins are renewed, the daily API limit stops the sync, and a full sync followed by an update works through AgentBridge. |
+| `connectors/zoho/test_zoho.py` | Against a stand-in Zoho CRM that refuses what Zoho would: paging past 2,000 records works, changes and deletions are found, ids with module names round-trip, every activity type is translated, data centres are respected, and a full sync followed by an update works through AgentBridge. |
 | `normalization/test_models.py` | Standard forms accept valid data, reject wrong data, survive saving and loading unchanged, and new kinds of records can be added. |
 | `normalization/test_mapper.py` | A Salesforce-style record goes through the whole translation correctly, including links to other records and access tags, and translation errors are reported clearly. |
 | `ingestion/test_sync.py` | First sync copies everything, later syncs fetch only changes, deletions are applied, bad records are skipped, one broken connector doesn't stop the others, and two organisations sharing storage never see each other's data. |
@@ -432,12 +480,14 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-`MemoryConnector` serves records from Python dicts. To use HubSpot instead, install
-the `hubspot` extra and register its connector. It hasn't been run against a live
-account yet:
+`MemoryConnector` serves records from Python dicts. To use a CRM instead, install
+its extra (`hubspot`, `salesforce` or `zoho`) and register its connector. None of
+them has been run against a live account yet:
 
 ```python
 from agentbridge.connectors.hubspot import HubSpotConnector
+from agentbridge.connectors.salesforce import SalesforceConnector
+from agentbridge.connectors.zoho import ZohoCRMConnector
 
 bridge.register(
     HubSpotConnector(
@@ -445,7 +495,26 @@ bridge.register(
         extra_properties={"contacts": ["favourite_colour"]},  # optional, your custom properties
     )
 )
+bridge.register(
+    SalesforceConnector(
+        client_id="CONNECTED_APP_CONSUMER_KEY",
+        client_secret="CONNECTED_APP_CONSUMER_SECRET",
+        refresh_token="REFRESH_TOKEN",
+        extra_fields={"Account": ["Tier__c"]},  # optional, your custom fields
+    )
+)
+bridge.register(
+    ZohoCRMConnector(
+        client_id="1000.CLIENT_ID",
+        client_secret="CLIENT_SECRET",
+        refresh_token="1000.REFRESH_TOKEN",
+        data_center="in",  # where the Zoho account lives: com, eu, in, com.au, jp, ...
+    )
+)
 ```
+
+Read secrets from the environment or a secrets manager rather than writing them
+into code.
 
 ### The Agent Data Model
 
@@ -523,6 +592,31 @@ class AcmeConnector(BaseConnector):
     async def fetch_one(self, entity_type, source_id): ...
 ```
 
+For a system with a web API, build the client on `agentbridge.connectors.http`
+and override only what the API does differently; retries, rate limits, token
+renewal and error handling come with it:
+
+```python
+from agentbridge.connectors.http import HttpClient, HttpConfig, OAuthTokenAuth
+
+
+class AcmeClient(HttpClient):
+    vendor = "Acme"
+
+    def _describe_error(self, body):
+        # (code, message, correlation id) from Acme's error format
+        return body.get("error_code"), body.get("detail"), body.get("trace_id")
+
+
+client = AcmeClient(
+    OAuthTokenAuth(
+        "https://login.acme.example/token",
+        {"grant_type": "client_credentials", "client_id": "...", "client_secret": "..."},
+    ),
+    config=HttpConfig(base_url="https://api.acme.example"),
+)
+```
+
 A connector in a separate package registers itself through an entry point, so
 AgentBridge itself needs no changes:
 
@@ -584,6 +678,6 @@ mypy src
 | 5 | PostgreSQL storage | |
 | 6 | Retrieval engine | Keyword search placeholder in `InMemoryStore` |
 | 7 | MCP server | |
-| 8 | Salesforce connector | |
+| 8 | Salesforce connector | Built and tested offline; not yet run against a live org |
 | 9 | Vector search | |
-| 10 | Zoho and other connectors | |
+| 10 | Zoho and other connectors | Zoho CRM built and tested offline; shared web API client ready for more |

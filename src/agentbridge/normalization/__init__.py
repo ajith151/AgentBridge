@@ -1,4 +1,4 @@
-from agentbridge.normalization.mapper import Mapper, PassthroughMapper
+from agentbridge.normalization.mapper import Mapper, PassthroughMapper, domain_from_website
 from agentbridge.normalization.models import (
     ActivityData,
     ActivityKind,
@@ -37,6 +37,7 @@ __all__ = [
     "Relationship",
     "SourceLink",
     "SourceRecord",
+    "domain_from_website",
     "get_entity_model",
     "register_entity_type",
     "to_record",

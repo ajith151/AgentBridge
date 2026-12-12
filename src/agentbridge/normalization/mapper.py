@@ -3,9 +3,25 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
 from agentbridge.core.exceptions import MappingError
 from agentbridge.normalization.models import SourceLink, SourceRecord
+
+
+def domain_from_website(website: Any) -> str | None:
+    """A company's domain from its website: ``https://www.abc.example/about`` -> ``abc.example``.
+
+    CRMs that only store a website use this to fill the ADM's ``domain``.
+    """
+    if not isinstance(website, str) or not website.strip():
+        return None
+    text = website.strip()
+    try:
+        host = urlsplit(text if "//" in text else f"//{text}").hostname
+    except ValueError:  # e.g. an unclosed IPv6 bracket
+        return None
+    return host.removeprefix("www.") if host else None
 
 
 class Mapper:
