@@ -83,7 +83,7 @@ flowchart TB
     subgraph S5["5 · Storage  ·  storage/"]
         MEMSTORE["In-memory store"]
         PG["PostgreSQL database"]:::planned
-        VEC["Vector database<br/>(meaning-based search)"]:::planned
+        VEC["Search by meaning<br/>(retrieval/, wraps any store)"]
     end
 
     subgraph S6["6 · Access  ·  core/ and security/"]
@@ -238,9 +238,17 @@ A record tagged `sales-us` is invisible to an agent that only has the tag
 
 **Step 5. Results are ranked.**
 For a text question, records containing more of the question's words come
-first. Small words such as "in" or "the" are ignored. This simple keyword
-search is a placeholder; meaning-based search comes in a later phase.
+first. Small words such as "in" or "the" are ignored.
 *File: `storage/memory.py`*
+
+With search by meaning turned on, the question is also turned into a list of
+numbers (an *embedding*) and compared with each record's, which were made when
+the records were saved. Records close in meaning are found even when they
+share no exact word with the question: "grocery retailer" finds Northwind
+Foods, whose industry is Retail. The two rankings are then merged, so exact
+names still come first. Only records that passed steps 3 and 4 are compared,
+so meaning can never reveal a hidden record.
+*Files: `retrieval/store.py`, `retrieval/embedders.py`*
 
 **Step 6. The agent gets standard records back.**
 Only the top results, never the whole database, and always in the standard
@@ -384,6 +392,21 @@ How the resource layer gets each kind of data:
 | `base.py` | The rules any storage must follow: save records, delete records, find one record, search, and remember sync bookmarks. A PostgreSQL version will follow the same rules. | `BaseStore`, `RecordQuery` |
 | `memory.py` | Storage that keeps everything in the computer's memory, with simple keyword search. Fast and needs no setup, but everything is lost when the program stops. It's the default until the database version exists. | `InMemoryStore` |
 
+### `retrieval/`: finding records by meaning
+
+Keyword search only finds records that share the question's words. This folder
+adds search by meaning on top of any store. It works with nothing extra
+installed; `pip install agentbridge[vector]` adds numpy for speed and httpx for
+embedding services.
+
+| File | What it does, in plain words | Main pieces |
+| --- | --- | --- |
+| `store.py` | Wraps a store. When records are saved it turns them into embeddings, skipping records whose text hasn't changed. When a question comes in it lets the wrapped store apply filters and permissions first, then ranks what's left by meaning, by words, or both merged. If embedding a question fails, it falls back to words instead of failing the agent. | `VectorSearchStore`, `SearchMode` |
+| `embedders.py` | Turns text into embeddings. The built-in one needs no AI model or internet: it matches different forms of a word ("subscription", "subscriptions") and small typos, but not synonyms. Any other embedder can be plugged in. | `Embedder`, `HashingEmbedder` |
+| `http_embedder.py` | Gets embeddings from any service that works like OpenAI's embeddings API, including ones you run yourself (Ollama, vLLM, LM Studio), so text can stay on your own machines. These understand synonyms. | `OpenAICompatibleEmbedder` |
+| `index.py` | Keeps one embedding per record and finds those closest to a question's. The in-memory version compares exactly and is fast enough for tens of thousands of records. | `VectorIndex`, `InMemoryVectorIndex`, `IndexEntry` |
+| `text.py` | Writes a record as labelled lines ("industry: Technology") to be embedded, leaving out ids and links, which are noise to a model. | `record_text` |
+
 ### `security/`: the lock
 
 | File | What it does, in plain words | Main pieces |
@@ -436,7 +459,8 @@ immediately.
 | `normalization/test_mapper.py` | A Salesforce-style record goes through the whole translation correctly, including links to other records and access tags, and translation errors are reported clearly. |
 | `ingestion/test_sync.py` | First sync copies everything, later syncs fetch only changes, deletions are applied, bad records are skipped, one broken connector doesn't stop the others, and two organisations sharing storage never see each other's data. |
 | `retrieval/test_queries.py` | Filters, keyword search and ranking work, agents only see records they're allowed to, and links between records can be followed both ways. |
-| `mcp_server/test_server.py` | Real MCP sessions against the server: the five tools are offered as read-only and described for agents, search, filters and links work, tagged records stay hidden from agents without the tag, results are capped, sync failures are reported without leaking internals, settings files are checked, the command refuses to serve the network unless told to, and the whole thing works end to end when an agent app starts it as a separate program. |
+| `retrieval/test_vector_search.py` | Search by meaning finds what keyword search misses while exact matches stay on top, never shows records an agent may not see or that fail a filter, re-embeds only changed records, saves nothing when embedding fails, falls back to words when the embedder is down, forgets deleted records, and talks correctly to a stand-in embeddings service. |
+| `mcp_server/test_server.py` | Real MCP sessions against the server: the five tools are offered as read-only and described for agents, search, filters and links work, tagged records stay hidden from agents without the tag, results are capped, sync failures are reported without leaking internals, settings files (including search by meaning) are checked, the command refuses to serve the network unless told to, and the whole thing works end to end when an agent app starts it as a separate program. |
 
 ---
 
@@ -458,6 +482,8 @@ immediately.
 | **Tenant** | One organisation using AgentBridge. Different tenants' data never mixes, even in shared storage. |
 | **Principal** | Who is asking: an agent, or the person it acts for. |
 | **Access tags** | Labels on records and principals that decide who can see what. |
+| **Embedding** | A list of numbers standing for what a text means. Texts with similar meanings get similar numbers, which is how search by meaning works. |
+| **Embedder** | The piece that makes embeddings: a built-in one, or an AI model reached over the network. |
 | **MCP** | Model Context Protocol, a standard way for AI apps to discover and use tools. AgentBridge offers an MCP server so agents in any language can use it. |
 
 ---
@@ -650,6 +676,44 @@ AgentBridge itself needs no changes:
 acme = "agentbridge_acme:AcmeConnector"
 ```
 
+### Searching by meaning
+
+Give `AgentBridge` an embedder and `search` finds records by meaning as well as
+by their words. Records are embedded as they're synced, and only again when
+their text changes:
+
+```python
+from agentbridge.retrieval import HashingEmbedder
+
+bridge = AgentBridge(embedder=HashingEmbedder())        # no model, no network
+await bridge.search("grocery retailer")                 # finds "Northwind Foods, Retail"
+```
+
+The built-in `HashingEmbedder` matches word forms and typos but not synonyms.
+For real understanding, use an embedding model through any OpenAI-compatible
+API (`pip install agentbridge[vector]`), hosted or on your own machine:
+
+```python
+from agentbridge.retrieval.http_embedder import OpenAICompatibleEmbedder
+
+embedder = OpenAICompatibleEmbedder("text-embedding-3-small", api_key=os.environ["OPENAI_API_KEY"])
+embedder = OpenAICompatibleEmbedder("nomic-embed-text", base_url="http://localhost:11434/v1")
+bridge = AgentBridge(embedder=embedder, search_mode="hybrid")
+```
+
+`search_mode` is `hybrid` (the default: meaning and words merged, so exact
+names and ids still win), `semantic` (meaning only) or `keyword`. For more
+control, wrap a store yourself with
+`VectorSearchStore(store, embedder, min_similarity=0.3)`, and after switching
+embedders on a store that already holds records, call
+`await store.reindex(tenant_id=...)`.
+
+Filters and access tags are applied before anything is ranked, so search by
+meaning only ever compares records the asker may read. Any `Embedder` (an
+object with `name`, `dimensions` and an async `embed`) can be plugged in, and
+the `VectorIndex` interface lets the in-memory index be swapped for a vector
+database.
+
 ### Connecting an agent app over MCP
 
 Install the server with the connectors you need, e.g.
@@ -684,6 +748,19 @@ data_center = "in"
 
 Every key of a `[[connectors]]` entry except `type` is passed to that
 connector, so the options are the ones shown in the quick start.
+
+To let agents search by meaning, add a `[search]` table. Keys other than
+`embedder`, `mode` and `min_similarity` are passed to the embedder:
+
+```toml
+[search]
+embedder = "openai-compatible"   # or "hashing", which needs no model
+model = "text-embedding-3-small"
+api_key = "${OPENAI_API_KEY}"
+mode = "hybrid"                  # or "semantic" or "keyword"
+```
+
+`describe_data` tells agents which kind of search they're getting.
 
 Most desktop agent apps start MCP servers themselves and talk to them over
 stdio. Add an entry like this to the app's MCP settings, with the secrets in
@@ -743,10 +820,10 @@ array-overlap condition) instead of filtering afterwards.
 
 - **Modular.** Connectors, mapping, storage and retrieval are separate and can
   be used on their own.
-- **No forced infrastructure.** No Celery, Redis or vector database is required.
-  The core depends only on Pydantic.
+- **No forced infrastructure.** No Celery, Redis or vector database is required,
+  even for search by meaning. The core depends only on Pydantic.
 - **Structured and semantic queries.** Exact filters for structured questions,
-  text search for fuzzy ones.
+  search by meaning and words for fuzzy ones.
 - **LLM-agnostic.** AgentBridge provides data. It doesn't call models or
   decide how agents reason.
 - **Retrieve, don't dump.** Agents fetch the records they need, never the whole
@@ -774,8 +851,8 @@ mypy src
 | 3 | Agent Data Model | Done |
 | 4 | Initial and incremental synchronization | Basic version done; retries, rate limits and webhooks to come |
 | 5 | PostgreSQL storage | |
-| 6 | Retrieval engine | Keyword search placeholder in `InMemoryStore` |
+| 6 | Retrieval engine | Keyword search in `InMemoryStore`, combined with search by meaning (phase 9) |
 | 7 | MCP server | Done: five read-only tools over stdio or HTTP, with background sync |
 | 8 | Salesforce connector | Built and tested offline; not yet run against a live org |
-| 9 | Vector search | |
+| 9 | Vector search | Done: hybrid search over any store with a built-in or API embedder; in-memory index, vector database to come |
 | 10 | Zoho and other connectors | Zoho CRM built and tested offline; shared web API client ready for more |

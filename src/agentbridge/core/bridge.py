@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterable, Mapping
 from types import MappingProxyType, TracebackType
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
 from agentbridge.connectors.base import BaseConnector
 from agentbridge.core.exceptions import ConfigurationError, SyncError
@@ -14,6 +14,10 @@ from agentbridge.normalization.models import Record
 from agentbridge.security.permissions import Principal, can_read
 from agentbridge.storage.base import BaseStore, RecordQuery
 from agentbridge.storage.memory import InMemoryStore
+
+if TYPE_CHECKING:
+    from agentbridge.retrieval.embedders import Embedder
+    from agentbridge.retrieval.store import SearchMode
 
 
 class AgentBridge:
@@ -31,13 +35,31 @@ class AgentBridge:
     agents should always pass one.
     """
 
-    def __init__(self, *, store: BaseStore | None = None, tenant_id: str = "default") -> None:
+    def __init__(
+        self,
+        *,
+        store: BaseStore | None = None,
+        tenant_id: str = "default",
+        embedder: Embedder | None = None,
+        search_mode: SearchMode = "hybrid",
+    ) -> None:
         """
         Args:
             store: Where records are kept. Defaults to an ``InMemoryStore``.
             tenant_id: Isolates this bridge's records from other tenants sharing the store.
+            embedder: Turns on search by meaning: records are embedded as they're saved,
+                and ``search`` ranks by meaning as well as words. See
+                ``agentbridge.retrieval``. Without one, search matches keywords.
+            search_mode: With an embedder, how ``search`` ranks: ``hybrid`` (meaning and
+                words), ``semantic`` (meaning only) or ``keyword``.
         """
-        self.store = store or InMemoryStore()
+        store = store or InMemoryStore()
+        if embedder is not None:
+            # Imported here so the core stays light for people who don't use vectors.
+            from agentbridge.retrieval.store import VectorSearchStore
+
+            store = VectorSearchStore(store, embedder, mode=search_mode)
+        self.store = store
         self.tenant_id = tenant_id
         self._connectors: dict[str, BaseConnector] = {}
 
@@ -120,7 +142,10 @@ class AgentBridge:
         limit: int = 10,
         principal: Principal | None = None,
     ) -> list[Record]:
-        """Records relevant to a natural-language ``query``, most relevant first."""
+        """Records relevant to a natural-language ``query``, most relevant first.
+
+        With an ``embedder`` this finds records by meaning as well as by their words.
+        """
         return await self.store.query(
             RecordQuery(
                 tenant_id=self.tenant_id,

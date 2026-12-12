@@ -28,6 +28,20 @@ read from the environment variable ``NAME`` when the server starts::
 
 Every key of a ``[[connectors]]`` entry except ``type`` is passed to that
 connector's constructor.
+
+An optional ``[search]`` table turns on search by meaning::
+
+    [search]
+    embedder = "hashing"             # offline, no model needed
+    mode = "hybrid"                  # or "semantic" or "keyword"
+
+    [search]
+    embedder = "openai-compatible"   # any OpenAI-style embeddings API
+    model = "text-embedding-3-small"
+    api_key = "${OPENAI_API_KEY}"
+    min_similarity = 0.25
+
+Keys other than ``embedder``, ``mode`` and ``min_similarity`` go to the embedder.
 """
 
 from __future__ import annotations
@@ -36,7 +50,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -44,10 +58,43 @@ from typing import Any
 from agentbridge.connectors.registry import get_connector_class
 from agentbridge.core.bridge import AgentBridge
 from agentbridge.core.exceptions import ConfigurationError
+from agentbridge.retrieval import Embedder, HashingEmbedder, SearchMode, VectorSearchStore
 from agentbridge.security.permissions import Principal
+from agentbridge.storage.base import BaseStore
+from agentbridge.storage.memory import InMemoryStore
 
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
-_TOP_LEVEL = frozenset({"name", "tenant_id", "max_results", "principal", "sync", "connectors"})
+_TOP_LEVEL = frozenset(
+    {"name", "tenant_id", "max_results", "principal", "sync", "connectors", "search"}
+)
+_EMBEDDERS = ("hashing", "openai-compatible")
+_SEARCH_MODES = ("hybrid", "semantic", "keyword")
+
+
+@dataclass(frozen=True)
+class SearchSpec:
+    embedder: str
+    """``hashing`` or ``openai-compatible``."""
+    mode: SearchMode = "hybrid"
+    min_similarity: float | None = None
+    options: Mapping[str, Any] = field(default_factory=dict)
+    """Passed to the embedder, e.g. ``model`` and ``api_key``."""
+
+    def build_store(self) -> BaseStore:
+        """An in-memory store that searches by meaning with this embedder."""
+        embedder: Embedder
+        try:
+            if self.embedder == "hashing":
+                embedder = HashingEmbedder(**self.options)
+            else:
+                from agentbridge.retrieval.http_embedder import OpenAICompatibleEmbedder
+
+                embedder = OpenAICompatibleEmbedder(**self.options)
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError(f"search ({self.embedder}): {exc}") from None
+        return VectorSearchStore(
+            InMemoryStore(), embedder, mode=self.mode, min_similarity=self.min_similarity
+        )
 
 
 @dataclass(frozen=True)
@@ -67,10 +114,13 @@ class ServerConfig:
     max_results: int = 50
     sync_on_start: bool = True
     sync_interval: timedelta | None = timedelta(minutes=15)
+    search: SearchSpec | None = None
+    """Search by meaning; ``None`` searches by keywords."""
 
     def build_bridge(self) -> AgentBridge:
         """An ``AgentBridge`` with every configured connector registered."""
-        bridge = AgentBridge(tenant_id=self.tenant_id)
+        store = None if self.search is None else self.search.build_store()
+        bridge = AgentBridge(tenant_id=self.tenant_id, store=store)
         for index, spec in enumerate(self.connectors):
             where = f"connectors[{index}] ({spec.type})"
             connector_class = get_connector_class(spec.type)
@@ -147,6 +197,8 @@ def parse_config(raw: Mapping[str, Any], *, environ: Mapping[str, str]) -> Serve
     if not isinstance(max_results, int) or isinstance(max_results, bool) or max_results < 1:
         raise ConfigurationError("max_results must be a whole number, 1 or more")
 
+    search = None if "search" not in raw else _search(raw["search"], environ)
+
     return ServerConfig(
         principal=Principal(id=principal["id"], tags=frozenset(tags)),
         connectors=tuple(specs),
@@ -155,6 +207,32 @@ def parse_config(raw: Mapping[str, Any], *, environ: Mapping[str, str]) -> Serve
         max_results=max_results,
         sync_on_start=on_start,
         sync_interval=timedelta(minutes=minutes) if minutes else None,
+        search=search,
+    )
+
+
+def _search(raw: Any, environ: Mapping[str, str]) -> SearchSpec:
+    if not isinstance(raw, Mapping):
+        raise ConfigurationError("[search] must be a table")
+    embedder = raw.get("embedder")
+    if embedder not in _EMBEDDERS:
+        raise ConfigurationError(f"search.embedder must be one of: {', '.join(_EMBEDDERS)}")
+    mode = raw.get("mode", "hybrid")
+    if mode not in _SEARCH_MODES:
+        raise ConfigurationError(f"search.mode must be one of: {', '.join(_SEARCH_MODES)}")
+    min_similarity = raw.get("min_similarity")
+    if min_similarity is not None and (
+        not isinstance(min_similarity, int | float)
+        or isinstance(min_similarity, bool)
+        or not -1 <= min_similarity <= 1
+    ):
+        raise ConfigurationError("search.min_similarity must be a number from -1 to 1")
+    options = {k: v for k, v in raw.items() if k not in ("embedder", "mode", "min_similarity")}
+    return SearchSpec(
+        embedder=embedder,
+        mode=mode,
+        min_similarity=None if min_similarity is None else float(min_similarity),
+        options=_expand(options, environ, "search"),
     )
 
 

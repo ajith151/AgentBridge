@@ -40,7 +40,8 @@ except ModuleNotFoundError as exc:
     raise ModuleNotFoundError(
         "web API connectors need httpx; install it with the connector's extra: "
         "pip install agentbridge[salesforce] for Salesforce, "
-        "pip install agentbridge[zoho] for Zoho CRM"
+        "pip install agentbridge[zoho] for Zoho CRM, "
+        "pip install agentbridge[vector] for embedding APIs"
     ) from exc
 
 logger = logging.getLogger(__name__)

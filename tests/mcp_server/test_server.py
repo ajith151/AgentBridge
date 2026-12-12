@@ -15,6 +15,7 @@ from agentbridge import AgentBridge, AuthenticationError, ConfigurationError, Pr
 from agentbridge.connectors import MemoryConnector
 from agentbridge.mcp_server import SyncRunner, create_server, load_config, parse_config
 from agentbridge.mcp_server.cli import main
+from agentbridge.retrieval import VectorSearchStore
 from tests.sample_data import T1, crm_records
 
 AGENT = Principal(id="sales-agent-india")
@@ -401,6 +402,95 @@ def test_bad_connector_options_name_the_connector() -> None:
     }
 
     with pytest.raises(ConfigurationError, match=r"connectors\[0\] \(memory\).*colour"):
+        parse_config(raw, environ={}).build_bridge()
+
+
+# Searching by meaning
+
+SEARCH_SETTINGS = MEMORY_SETTINGS.replace(
+    "[[connectors]]",
+    '[search]\n    embedder = "hashing"\n    mode = "semantic"\n    dimensions = 256\n\n'
+    "    [[connectors]]",
+    1,
+)
+
+
+async def test_settings_can_turn_on_search_by_meaning(tmp_path: Path) -> None:
+    config = load_config(write(tmp_path, SEARCH_SETTINGS))
+    bridge = config.build_bridge()
+    await bridge.sync()
+
+    store = bridge.store
+    assert isinstance(store, VectorSearchStore)
+    assert store.mode == "semantic" and store.embedder.name == "hashing-256"
+    assert [r.id for r in await bridge.search("tech company")] == ["crm:company:c1"]
+
+    async with Client(create_server(bridge, principal=config.principal)) as session:
+        described = await call(session, "describe_data")
+    assert described["search"]["mode"] == "semantic"
+    assert described["search"]["embedder"] == "hashing-256"
+
+
+async def test_describe_data_says_when_search_matches_words_only(
+    connect: Callable[..., Client],
+) -> None:
+    async with connect() as client:
+        described = await call(client, "describe_data")
+
+    assert described["search"]["mode"] == "keyword"
+
+
+def test_embedding_api_settings_reach_the_embedder() -> None:
+    raw = {
+        "principal": {"id": "a"},
+        "connectors": [{"type": "memory", "records": {}}],
+        "search": {
+            "embedder": "openai-compatible",
+            "model": "text-embedding-3-small",
+            "api_key": "${OPENAI_API_KEY}",
+            "min_similarity": 0.3,
+        },
+    }
+
+    config = parse_config(raw, environ={"OPENAI_API_KEY": "sk-1"})
+    store = config.build_bridge().store
+
+    assert config.search is not None
+    assert config.search.options == {"model": "text-embedding-3-small", "api_key": "sk-1"}
+    assert isinstance(store, VectorSearchStore)
+    assert store.mode == "hybrid" and store.min_similarity == 0.3
+    assert store.embedder.name == "text-embedding-3-small"
+
+
+@pytest.mark.parametrize(
+    ("search", "message"),
+    [
+        ("hashing", r"\[search\] must be a table"),
+        ({}, "search.embedder must be one of"),
+        ({"embedder": "hashing", "mode": "fuzzy"}, "search.mode must be one of"),
+        ({"embedder": "hashing", "min_similarity": 2}, "min_similarity"),
+        ({"embedder": "openai-compatible", "api_key": "${MISSING}"}, r"search.api_key uses"),
+    ],
+)
+def test_search_setting_mistakes_are_reported(search: Any, message: str) -> None:
+    raw = {"principal": {"id": "a"}, "connectors": [{"type": "memory"}], "search": search}
+
+    with pytest.raises(ConfigurationError, match=message):
+        parse_config(raw, environ={})
+
+
+@pytest.mark.parametrize(
+    ("search", "message"),
+    [
+        ({"embedder": "hashing", "colour": "teal"}, r"search \(hashing\).*colour"),
+        ({"embedder": "hashing", "dimensions": 2}, r"search \(hashing\).*at least 16"),
+        ({"embedder": "openai-compatible"}, r"search \(openai-compatible\).*model"),
+    ],
+)
+def test_bad_embedder_options_are_reported(search: dict[str, Any], message: str) -> None:
+    raw = {"principal": {"id": "a"}, "connectors": [{"type": "memory"}], "search": search}
+
+    with pytest.raises(ConfigurationError, match=message):
         parse_config(raw, environ={}).build_bridge()
 
 

@@ -20,8 +20,8 @@ class InMemoryStore(BaseStore):
     """The default store. Data is lost when the process exits.
 
     Text search is plain keyword matching, ranked by how many query words a
-    record contains. It is a stand-in until the retrieval engine adds
-    full-text and vector search.
+    record contains. To also search by meaning, wrap it in
+    ``agentbridge.retrieval.VectorSearchStore`` (or give ``AgentBridge`` an embedder).
     """
 
     def __init__(self) -> None:

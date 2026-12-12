@@ -24,6 +24,7 @@ from agentbridge.core.bridge import AgentBridge
 from agentbridge.core.exceptions import AgentBridgeError
 from agentbridge.ingestion.synchronizer import SyncReport
 from agentbridge.normalization.models import Record, get_entity_model, utcnow
+from agentbridge.retrieval.store import VectorSearchStore
 from agentbridge.security.permissions import Principal
 
 try:
@@ -366,10 +367,24 @@ def create_server(
             ],
             "entity_types": entity_types,
             "sync": None if sync is None else sync.status(),
+            "search": _search_info(bridge),
             "max_results": max_results,
         }
 
     return server
+
+
+def _search_info(bridge: AgentBridge) -> dict[str, Any]:
+    """How search_records ranks, so an agent knows whether rewording a question helps."""
+    store = bridge.store
+    if isinstance(store, VectorSearchStore) and store.mode != "keyword":
+        return {
+            "mode": store.mode,
+            "embedder": store.embedder.name,
+            "note": "Finds records by meaning"
+            + (" and by their words." if store.mode == "hybrid" else "."),
+        }
+    return {"mode": "keyword", "note": "Matches the words of the query; try other wordings."}
 
 
 async def serve(
