@@ -53,3 +53,11 @@ async def test_relationships_point_at_synced_records(bridge: AgentBridge) -> Non
     assert contact is not None
     company = await bridge.get(contact.relationships[0].target_id)
     assert company is not None and company.data.name == "ABC Technologies"
+
+
+async def test_records_linking_to_a_record_can_be_found(bridge: AgentBridge) -> None:
+    at_abc = await bridge.get_records(related_to="crm:company:c1")
+    at_northwind = await bridge.get_records(related_to="crm:company:c2")
+
+    assert [r.id for r in at_abc] == ["crm:contact:p1"]
+    assert at_northwind == []

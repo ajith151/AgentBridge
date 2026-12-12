@@ -26,6 +26,9 @@ class RecordQuery:
     or set value matches any of its items."""
     principal: Principal | None = None
     """Only return records this principal can read (see ``security.can_read``)."""
+    related_to: str | None = None
+    """Only return records with a relationship pointing at this ``Record.id``, e.g. the
+    contacts and deals linked to one company."""
     limit: int = 100
 
 

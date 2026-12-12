@@ -89,10 +89,15 @@ class AgentBridge:
         *,
         source: str | None = None,
         filters: Mapping[str, Any] | None = None,
+        related_to: str | None = None,
         limit: int = 100,
         principal: Principal | None = None,
     ) -> list[Record]:
-        """Records matching exact field values, e.g. ``filters={"industry": "Technology"}``."""
+        """Records matching exact field values, e.g. ``filters={"industry": "Technology"}``.
+
+        ``related_to`` keeps only records linking to that ``Record.id``, e.g. the
+        contacts that work at a company.
+        """
         return await self.store.query(
             RecordQuery(
                 tenant_id=self.tenant_id,
@@ -100,6 +105,7 @@ class AgentBridge:
                 source=source,
                 filters=filters or {},
                 principal=principal,
+                related_to=related_to,
                 limit=limit,
             )
         )

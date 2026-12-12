@@ -2,10 +2,10 @@
 
 **The data connectivity and knowledge layer for AI agents.**
 
-> Status: pre-alpha. The foundations and the HubSpot, Salesforce and Zoho CRM
-> connectors are built, but each has only been tested against a stand-in for the
-> real system, not a live account. A database and the MCP server come next; see
-> the [roadmap](#roadmap).
+> Status: pre-alpha. The foundations, the HubSpot, Salesforce and Zoho CRM
+> connectors and the MCP server are built. The connectors have only been tested
+> against stand-ins for the real systems, not live accounts. A database comes
+> next; see the [roadmap](#roadmap).
 
 **Contents**
 
@@ -93,7 +93,7 @@ flowchart TB
 
     subgraph S7["7 · AI agents"]
         PY["Agents written in Python"]
-        MCP["MCP server<br/>for any agent app"]:::planned
+        MCP["MCP server<br/>for any agent app"]
     end
 
     HS & SF & ZO --> CLIENT
@@ -104,7 +104,7 @@ flowchart TB
     MEMSTORE & PG & VEC --> PERM
     PERM --> BRIDGE
     BRIDGE --> PY
-    BRIDGE -.-> MCP
+    BRIDGE --> MCP
 
     classDef planned stroke-dasharray: 6 4
 ```
@@ -259,7 +259,7 @@ shop's front window.
 | File | What it does, in plain words |
 | --- | --- |
 | `README.md` | This guide. |
-| `pyproject.toml` | The project's ID card: its name and version, the Python version it needs, the one library it always depends on (Pydantic), optional extras such as the HTTP library the HubSpot, Salesforce and Zoho connectors need, and settings for the testing and code-checking tools. |
+| `pyproject.toml` | The project's ID card: its name and version, the Python version it needs, the one library it always depends on (Pydantic), optional extras such as the HTTP library the HubSpot, Salesforce and Zoho connectors need and the MCP library the MCP server needs, the `agentbridge-mcp` command, and settings for the testing and code-checking tools. |
 | `.gitignore` | Files git must never upload, such as passwords in `.env` files and temporary files. |
 
 ### `src/agentbridge/` (the package itself)
@@ -273,7 +273,7 @@ shop's front window.
 
 | File | What it does, in plain words | Main pieces |
 | --- | --- | --- |
-| `bridge.py` | The one object developers use. You register connectors with it, start syncs, ask questions and close it when done. It hands the actual work to the other folders. | `AgentBridge` with `register`, `sync`, `search`, `get_records`, `get`, `close` |
+| `bridge.py` | The one object developers use. You register connectors with it, start syncs, ask questions and close it when done. It hands the actual work to the other folders. `get_records(related_to=...)` finds the records that link to one record, such as a company's contacts. | `AgentBridge` with `register`, `sync`, `search`, `get_records`, `get`, `close` |
 | `exceptions.py` | The list of named problems, so when something goes wrong the error says what kind of problem it is. For example, `AuthenticationError` means the system rejected the login and `RateLimitError` means the system says "slow down". | `AgentBridgeError` and its sub-types |
 
 ### `connectors/`: the plugs into each business system
@@ -390,6 +390,30 @@ How the resource layer gets each kind of data:
 | --- | --- | --- |
 | `permissions.py` | Decides who may see what. Records can carry tags (e.g. `sales-us`), and so can agents. An agent sees untagged records plus records sharing at least one of its tags. | `Principal`, `can_read` |
 
+### `mcp_server/`: the front door for agent apps
+
+MCP (Model Context Protocol) is a standard way for AI apps to discover and use
+tools. This folder lets any MCP-capable agent app read AgentBridge's records,
+whatever language it's written in. It needs one extra library:
+`pip install agentbridge[mcp]`.
+
+| File | What it does, in plain words | Main pieces |
+| --- | --- | --- |
+| `server.py` | Offers agents five tools (below), all read-only. Every request runs as a principal, so the lock in `security/` applies to everything an agent sees. Records come back in the standard format without the system's raw data, lists are capped, and long texts in lists are shortened. It also keeps the data fresh: a full copy when the server starts, then only changes every few minutes, in the background so agents can start asking straight away. | `create_server`, `SyncRunner`, `serve` |
+| `config.py` | Reads the settings file: who the server answers as, which systems to connect, and how often to sync. Passwords and tokens stay out of the file: `${NAME}` is replaced by the environment variable `NAME`. | `load_config`, `ServerConfig` |
+| `cli.py` | The `agentbridge-mcp` command that starts the server from a settings file. It refuses to listen beyond this machine unless told to, because the network version has no login of its own. | `main` |
+| `__main__.py` | Lets `python -m agentbridge.mcp_server` work the same as the command. | |
+
+The tools an agent sees:
+
+| Tool | What it's for |
+| --- | --- |
+| `describe_data` | What's available: the connected systems, the kinds of records and their fields, and when the data was last refreshed. Agents are told to start here. |
+| `search_records` | Questions in words, e.g. "customers interested in the enterprise plan", most relevant first. |
+| `get_records` | Exact values, e.g. every open deal, or companies in India. |
+| `get_record` | One record in full, by its id. |
+| `get_related_records` | Following links both ways, e.g. from a company to its contacts, deals and activities. |
+
 ### `tests/`: automatic checks that everything works
 
 Running `pytest` runs every check in a few seconds, with no internet connection
@@ -411,7 +435,8 @@ immediately.
 | `normalization/test_models.py` | Standard forms accept valid data, reject wrong data, survive saving and loading unchanged, and new kinds of records can be added. |
 | `normalization/test_mapper.py` | A Salesforce-style record goes through the whole translation correctly, including links to other records and access tags, and translation errors are reported clearly. |
 | `ingestion/test_sync.py` | First sync copies everything, later syncs fetch only changes, deletions are applied, bad records are skipped, one broken connector doesn't stop the others, and two organisations sharing storage never see each other's data. |
-| `retrieval/test_queries.py` | Filters, keyword search and ranking work, agents only see records they're allowed to, and links between records lead to the right record. |
+| `retrieval/test_queries.py` | Filters, keyword search and ranking work, agents only see records they're allowed to, and links between records can be followed both ways. |
+| `mcp_server/test_server.py` | Real MCP sessions against the server: the five tools are offered as read-only and described for agents, search, filters and links work, tagged records stay hidden from agents without the tag, results are capped, sync failures are reported without leaking internals, settings files are checked, the command refuses to serve the network unless told to, and the whole thing works end to end when an agent app starts it as a separate program. |
 
 ---
 
@@ -433,7 +458,7 @@ immediately.
 | **Tenant** | One organisation using AgentBridge. Different tenants' data never mixes, even in shared storage. |
 | **Principal** | Who is asking: an agent, or the person it acts for. |
 | **Access tags** | Labels on records and principals that decide who can see what. |
-| **MCP** | Model Context Protocol, a standard way for AI apps to discover and use tools. AgentBridge will offer an MCP server so non-Python agents can use it too. |
+| **MCP** | Model Context Protocol, a standard way for AI apps to discover and use tools. AgentBridge offers an MCP server so agents in any language can use it. |
 
 ---
 
@@ -625,6 +650,79 @@ AgentBridge itself needs no changes:
 acme = "agentbridge_acme:AcmeConnector"
 ```
 
+### Connecting an agent app over MCP
+
+Install the server with the connectors you need, e.g.
+`pip install "agentbridge[mcp,salesforce]"`, and write a settings file,
+`agentbridge.toml`:
+
+```toml
+name = "AgentBridge"
+tenant_id = "acme"
+
+[principal]                    # every request runs as this; required
+id = "sales-agent-india"
+tags = ["territory:india"]     # sees untagged records plus records with these tags
+
+[sync]
+on_start = true                # copy everything when the server starts
+interval_minutes = 15          # then fetch changes this often; 0 means only at start
+
+[[connectors]]
+type = "salesforce"
+client_id = "${SF_CLIENT_ID}"  # ${NAME} is read from the environment variable NAME
+client_secret = "${SF_CLIENT_SECRET}"
+refresh_token = "${SF_REFRESH_TOKEN}"
+
+[[connectors]]
+type = "zoho_crm"
+client_id = "${ZOHO_CLIENT_ID}"
+client_secret = "${ZOHO_CLIENT_SECRET}"
+refresh_token = "${ZOHO_REFRESH_TOKEN}"
+data_center = "in"
+```
+
+Every key of a `[[connectors]]` entry except `type` is passed to that
+connector, so the options are the ones shown in the quick start.
+
+Most desktop agent apps start MCP servers themselves and talk to them over
+stdio. Add an entry like this to the app's MCP settings, with the secrets in
+`env`:
+
+```json
+{
+  "mcpServers": {
+    "agentbridge": {
+      "command": "agentbridge-mcp",
+      "args": ["C:/path/to/agentbridge.toml"],
+      "env": {
+        "SF_CLIENT_ID": "...",
+        "SF_CLIENT_SECRET": "...",
+        "SF_REFRESH_TOKEN": "..."
+      }
+    }
+  }
+}
+```
+
+To serve over HTTP instead, run
+`agentbridge-mcp agentbridge.toml --transport streamable-http --port 8000` and
+point the agent app at `http://127.0.0.1:8000/mcp`. The HTTP server has no login
+of its own, so it only listens on this machine unless you pass `--allow-remote`;
+only do that behind a proxy that authenticates callers.
+
+From Python, build the server around an `AgentBridge` you've set up. To serve
+several agents with different permissions from one HTTP server, pass a function
+as `principal`; it receives each request's context and returns who is asking:
+
+```python
+from agentbridge.mcp_server import SyncRunner, create_server, serve
+
+sync = SyncRunner(bridge, interval=timedelta(minutes=15))
+server = create_server(bridge, principal=Principal(id="support-agent"), sync=sync)
+await serve(server, bridge, sync=sync, transport="stdio")
+```
+
 ### Access control
 
 Records can carry `access_tags`, and principals carry `tags`. An untagged
@@ -677,7 +775,7 @@ mypy src
 | 4 | Initial and incremental synchronization | Basic version done; retries, rate limits and webhooks to come |
 | 5 | PostgreSQL storage | |
 | 6 | Retrieval engine | Keyword search placeholder in `InMemoryStore` |
-| 7 | MCP server | |
+| 7 | MCP server | Done: five read-only tools over stdio or HTTP, with background sync |
 | 8 | Salesforce connector | Built and tested offline; not yet run against a live org |
 | 9 | Vector search | |
 | 10 | Zoho and other connectors | Zoho CRM built and tested offline; shared web API client ready for more |

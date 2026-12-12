@@ -64,6 +64,10 @@ def _matches(record: Record, query: RecordQuery) -> bool:
         return False
     if query.source is not None and record.source != query.source:
         return False
+    if query.related_to is not None and not any(
+        link.target_id == query.related_to for link in record.relationships
+    ):
+        return False
     for key, expected in query.filters.items():
         value = _field_value(record, key)
         if isinstance(expected, list | tuple | set | frozenset):
